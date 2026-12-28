@@ -43,6 +43,22 @@
 .ai-ref img { width: 50px; height: 52px; border-radius: 5px; object-fit: contain; background: #ecebe8; }
 .ai-ref .link { cursor: pointer; line-height: 1.6; color: #6345a0; font-size: 12px; margin-top: 3px; }
 .ai-ref .check { white-space: nowrap; font-size: 13px; }
+.flash-fields, .flash-list, .flash-asset { display: grid; min-width: 0; gap: 10px; grid-template-columns: minmax(0, 1fr); align-content: start; }
+.flash-modes, .flash-media, .flash-label { display: flex; align-items: center; gap: 7px; }
+.flash-modes button { border: 1px solid var(--line); border-radius: 9px; padding: 9px; flex: 1; color: #645f66; font-size: 13px; }
+.flash-modes button[aria-pressed=true] { background: #f5efff; border-color: #cdb9f0; color: #5e389f; font-weight: 600; }
+.flash-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; font-size: 13px; }
+.flash-asset { padding: 8px 10px 11px; background: #faf9fc; border: 1px solid #eae5f1; border-radius: 10px; gap: 6px; }
+.flash-label .link, .flash-list .link { color: #663da7; font-size: 12px; }
+.flash-label .icon-button { width: 24px; height: 24px; }
+.flash-spacer { flex: 1; }
+.flash-media img { width: 56px; height: 54px; border-radius: 6px; object-fit: contain; background: #ecebe8; }
+.flash-media input, .flash-media audio, .flash-media span { flex: 1; min-width: 0; font-size: 12px; }
+.flash-media audio { height: 36px; }
+.flash-media .btn { cursor: pointer; white-space: nowrap; }
+.flash-fields .hint { line-height: 1.6; }
+.ai-settings input[readonly] { background: #f6f6f4; color: #595a56; }
+.ai-billing span { overflow-wrap: anywhere; }
 .ai-footer, .ai-working { flex-direction: column; width: 100%; }
 .ai-history { display: grid; }
 .ai-history .group-head { margin-bottom: 10px; }
@@ -71,3 +87,8 @@
   .modal:has(.ai-footer), .modal[aria-label="模型接口"] { max-height: 95dvh; }
   .ai-settings { gap: 10px; }
 }
+.ai-id .link { margin-left: 10px; color: #6543ae; }
+.flash-media .btn { flex: none; }
+.flash-media input[type=url] { width: 100%; }
+.flash-label .link { white-space: nowrap; }
+.flash-fields .error { margin: 0; }

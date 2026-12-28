@@ -1,38 +1,37 @@
-# PromptNest 0.5.0 交接
+# PromptNest 0.6.0 交接
 
 ## 当前总目标与验收标准
 
-用户在 0.4.2 的 WebDAV 修复后又要求把文本、生图和视频模型 API 接入桌面版，明确选择「通用接口，文本、图片和视频可分别配置」。从提示词库或工作台发起，在确认前核对服务、模型、内容、附件与费用。文本结果能继续生成图片或视频，图片可作首尾帧，视频可预览、导出、取帧续拍。中断后不自动重新提交，原有资料库、草稿、同步和历史不受影响。
+用户希望补全视频生成，主要使用 [Agnes Video 2.5 Flash](https://agnes-ai.com/zh-Hans/docs/agnes-video-25-flash)。新建视频配置默认使用 `agnes-video-2.5-flash`，已有设置保持不变。支持文生视频、单独首帧、单独尾帧、双帧和图片与音频参考。确认前显示实际素材、参数和预估费用，遇到中断不自动重复提交，可预览、导出及取帧续拍。旧资料、工作台和同步保持可用。
 
-0.5.0 已完成软件开发、Windows x64 打包与隔离验收。未使用真实账号、用户资料库或收费模型，未修改电脑配置。第三方模型服务和真实跨电脑网盘仍未实测。
+0.6.0 开发、打包和隔离验收已完成。未实际调用外部模型、上传素材、使用真实密钥或用户资料库。真实服务的效果、费用、连接和远端中转未经验证。软件包未签名。
 
 ## 已完成改动清单
 
-- `src/providers.mjs` 定义六种协议和路径。`desktop/inference.mjs` 的 profile、prepare、client、publicAsset 处理配置、请求、模型列表、原任务查询、结果解析与下载。文本支持 Chat Completions 和 Responses，图片支持 Images 生成和编辑，视频支持 Videos、火山方舟和自定义相对路径的通用 JSON。
-- `desktop/generation.mjs` 的 generation 在独立的 generation.sqlite 中保存配置、请求文字、结果及任务编号。系统加密保存密钥。只允许一个生成任务同时运行。先保存视频编号再查询。停止或重启后有编号可续查，无编号且结果不明时标记待核实。`desktop/main.cjs` 的 localModels 延迟打开此库，`desktop/preload.cjs` 提供受限的调用接口。保持 library.sqlite 和现有同步格式不变。
-- `src/ModelSettings.jsx`、`src/Generation.jsx` 和 `src/generation.css` 实现三类设置、按类型保留当前窗口内的编辑、发送预览、计费说明、历史、重启续查、结果导出与回填。`src/main.jsx`、`src/detail.jsx`、`src/Studio.jsx`、`src/frames.jsx` 接通模板、影像工作台、参考帧和取帧续拍。`src/shot.mjs` 的 frameRatio 按实际像素选择最接近的画幅。`src/ui.jsx` 的 Modal 限制 Esc 只作用于顶层。
-- `tests/inference.test.mjs`、`tests/generation.test.mjs` 和 `tests/shot.test.mjs` 补充协议、任务状态、存盘、重启和画幅回归。`tests/models-desktop.mjs` 验证完整桌面交互，`tests/tls-fixture.mjs` 与 `tests/webdav-desktops.mjs` 共用测试运行目录和临时证书。`tests/upgrade.mjs` 增加 0.4.2 升级，`tests/release.mjs` 检查新增模块与测试文件隔离。
-- `package.json`、`package-lock.json` 版本为 0.5.0，新增 `npm run test:models` 并打包协议模块。`README.md` 含配置方法、可选协议、数据范围和测试说明，`PLAN.md` 已更新。
-- 交付 [免安装版](release/PromptNest-Portable-0.5.0-x64.exe)、[安装程序](release/PromptNest-Setup-0.5.0-x64.exe)、[安装包分块清单](release/PromptNest-Setup-0.5.0-x64.exe.blockmap)、[接口设置](release/PromptNest-Models-0.5.0.png)、[提交预览](release/PromptNest-Create-0.5.0.png)、[生成记录](release/PromptNest-History-0.5.0.png) 和 [SHA-256 清单](release/SHA256SUMS.txt)。保留全部旧版安装包、免安装包和 0.1.0 同步服务。当前 Windows 构建未签名。
+- `src/providers.mjs` 增加 agnes 协议和视频默认值。`src/agnes.mjs` 提供 flash、mediaLink、flashSpec、flashBody，统一检查时长、模式、画幅、种子、图片音频和编号引用。固定 720P、4–12 整秒、一次 1 个结果。支持 21:9、16:9、4:3、1:1、3:4、9:16。最多 5 图和 3 段音频。
+- `desktop/inference.mjs` 的 profile、prepare、mediaExtension、client 处理固定官方基础地址、JSON 提交、原视频查询和下载。`desktop/generation.mjs` 的 generation、start、submit 增加中转状态、任务编号持久化、2 秒查询间隔和重启恢复。`desktop/relay.mjs` 的 localRelay 和 publishFiles 复用用户本机匹配版本的中转脚本，核对目标与版本、使用临时素材副本、清理临时目录。`desktop/main.cjs` 与 `desktop/preload.cjs` 仅增加受限的 relayInfo 调用。
+- `src/ModelSettings.jsx` 的 switchProtocol 处理预设和密钥切换。`src/Agnes.jsx` 的 FlashFields、FlashBill、RelayConfirm、flashDraft 和 flashSubmission 负责素材顺序、本机图片及音频、金额估算和单次中转确认。`src/Generation.jsx` 的 Request、Result 和 Generation 处理模式隔离、编号复制、历史和重新编辑。`src/generation.css` 调整界面。
+- `tests/inference.test.mjs`、`tests/generation.test.mjs`、`tests/relay.test.mjs` 覆盖协议、失败、重启、授权及临时文件。`tests/fixture.cjs`、`tests/models-desktop.mjs` 使用临时 TLS 和命名管道隔离官方请求和独立下载，验收桌面交互。`tests/upgrade.mjs` 增加 0.5.0 升级。`tests/release.mjs` 检查新模块和敏感文件隔离。
+- `package.json`、`package-lock.json` 更新到 0.6.0 并包含共享模块。`README.md` 记录配置、素材、费用与恢复。`PLAN.md` 更新进度。改动留在当前工作区，未提交 Git。
+- [免安装版](release/PromptNest-Portable-0.6.0-x64.exe)、[安装程序](release/PromptNest-Setup-0.6.0-x64.exe)、[安装包分块清单](release/PromptNest-Setup-0.6.0-x64.exe.blockmap)、[视频接口设置](release/PromptNest-Models-0.6.0.png)、[生成窗口](release/PromptNest-Flash-0.6.0.png)、[SHA-256](release/SHA256SUMS.txt) 位于本机 release 目录，未纳入 Git。旧版包及 0.1.0 同步服务保留。
 
 ## 已运行验证与真实结果
 
-- `npm test` 共 53 项全部通过，含 11 项协议、6 项任务存储与恢复、15 项 WebDAV。修复前复现过服务商返回失败状态并附带错误对象时误判为已暂停。修复后即时失败和查询失败均保留任务编号并正确结束。另验证了不完整文本、地址变更、错误编号、0 秒、下载重定向和中断后不重发。
-- `npm run build`、`npm run package:win`、`npm run test:release` 和 `./tests/portable.ps1` 通过。构建有 lucide-react 的 use client 提示和未签名提示。app.asar 内 2 个运行清单、24 个文件通过核对。两个包各 22 个运行文件逐字节一致，提权辅助文件一致。免安装版在临时目录启动、响应和关闭正常，SQLite integrity 为 ok，初始 7 条。15 个安装包及服务包校验值、分块总长度、3 张 1400×875 截图解码和 README 本地链接通过。
-- 开发版和设置 `$env:PROMPTNEST_PACKAGE = 'release/win-unpacked/PromptNest.exe'` 的发行版均通过 `npm run test:models`。真实 Electron 经 Windows 命名管道和临时 TLS 证书连接隔离服务，使用 ffmpeg 测试素材。每轮 7 次生成提交，覆盖六种协议、单图生成与编辑、模板变量和角色、双帧顺序、两个尺寸、嵌套弹框、已有尾帧确认、暂停重启只查原任务、失败与删除、取帧续拍和备份隔离。PNG、MP4 原文件字节一致。未连接外部模型。
-- 接手复核再次运行 `npm test`，53 项全部通过。再次运行 `npm run build`，生产构建成功，仅有 `lucide-react` 的 `use client` 模块级指令提示，未产生构建错误。未重新打包，因为交付包已在本交接前完成且本轮没有代码改动。
-- 两版均通过 `npm run test:desktop`、`npm run test:studio`、`npm run test:webdav`、`npm run test:webdav -- --tls`。开发版 `npm run test:service`、发行版 `test:pair`、`test:upgrade`、`test:layout`、`test:scale` 通过。验证了 MP4 和 WebM 取帧、从 0.2.0 和 0.4.2 真实免安装包升级、0.1.0 自托管服务、双端同步与冲突、回收站、一万条记录检索。0.4.2 原有待同步修改、未入库草稿、首帧及资料库在配置模型和重启后保留。
-- 之前 0.4.2 的 `npm run test:webdav -- --tcp` 在本机失败，报错为 `WebDAV test expected a 401 response. 连接本机回环地址超时，尚未收到 HTTP 响应。` 服务端收到 0 个请求，独立 Node 请求也报 `ETIMEDOUT`。此次没有环境变化，未重复该测试。命名管道 TLS 验证了响应截断、离线保存与重启补传，不能据此认定 TCP 或公网已通过。
+- `npm test` 共 62 项全部通过。含 Agnes 独立首尾帧、混合素材、错误编号、无 video_id、损坏链接、查询重启、中转停止与失败、授权目标变更、历史中链接隔离、临时文件清理。核对已安装中转脚本的摘要与适配代码一致，未执行实际上传。
+- `npm run build`、`npm run package:win` 通过。lucide-react 有原有 use client 指令提示，打包未配置签名。首次 test:release 提早于免安装版写完，7-Zip 找不到目标。打包退出码 0 后重跑 `npm run test:release` 通过，app.asar 的两个运行清单和 26 个文件与源码及构建产物一致，两个包各 22 个文件逐字节一致。安装程序的 blockmap 长度匹配。两张截图均为 1400×875。`./tests/portable.ps1` 实际启动、响应、正常退出，SQLite integrity 为 ok，初始 7 条。
+- 开发版和设置 `$env:PROMPTNEST_PACKAGE = 'release/win-unpacked/PromptNest.exe'` 的发行版均通过 `npm run test:models`。七种协议、双帧、音频图片参考、错误输入、切换、51% 进度、暂停重启后仅 GET、视频解码与导出原始字节、仅尾帧失败和缺少 video_id 的待核实状态均通过。使用本机 TLS 夹具和 ffmpeg 合成素材，不连接真实 Agnes。
+- 发行版 `npm run test:upgrade` 通过，实际从 0.2.0、0.4.2、0.5.0 升级，资料、草稿、帧、待同步记录和原有视频配置保留。验证 0.1.0 自托管服务往返。`npm run test:desktop`、`npm run test:studio`、`npm run test:webdav -- --tls` 通过。
+- 历史限制保留。此前 0.4.2 的 `npm run test:webdav -- --tcp` 曾报 `WebDAV test expected a 401 response. 连接本机回环地址超时，尚未收到 HTTP 响应。`，服务端收到 0 个请求，独立 Node 请求也报 ETIMEDOUT。当前未改网络，未重测回环 TCP。命名管道 TLS 通过不能代替公网验证。
 
 ## 未完成事项与下一步第一条指令
 
-1. 本次软件交付已完成。使用时建议先从旧版导出完整 JSON 备份，关闭旧版后打开 0.5.0 免安装版。在「AI 创作 → 接口设置」按类型选择协议，填服务商的基础地址、模型 ID 和密钥。仅保存不联网。没有新问题或环境变化时无需重做已通过的验证和打包。
-2. 若用户指定新的服务商或反馈不兼容，先按 `README.md` 的「可选协议」和 `desktop/inference.mjs` 对照服务商要求，使用脱敏样例补充测试。真实服务测试需明确授权服务、可发送素材和收费预算。不要在对话、代码、命令或日志中索取、记录真实密钥。
-3. 若用户说明网络环境已变化并要求继续验收，在允许回环 TCP 的 Windows 环境按上一节设置发行程序路径，运行 `npm run test:webdav -- --tcp`。真实网盘验收另需授权的私人测试目录和隔离资料库。先只读验证，再双端新增、精修、冲突、回收站与本机数据隔离。
+1. 这次指定的软件交付已完成。先看用户是否有新需求。使用时关闭旧版，在 0.6.0 中进入「AI 创作 → 视频 → 接口设置」，选 Agnes Video 2.5 Flash，仅在软件内填密钥，保存后使用。不要重复已完成的开发、打包和提交。
+2. 如果要验收真实服务，须有明确的生成授权、素材范围和预算。可先用一个 4 秒纯文字镜头验证服务，再按授权范围测试本机中转、画面与音频。遇到结果未知先核实平台记录，不重复创建。
+3. 若用户报告问题，先按 README 和出错模式收集脱敏字段，使用隔离测试复现后修正。不要把真实密钥、签名链接和私人素材写入代码、测试、交接或日志。
 
 ## 关键约束与已排雷结论
 
-- 用户要求只改软件，电脑以后维护。不要改网络、防火墙、证书、代理或安全软件，不用用户真实库做测试。测试临时证书仅在隔离进程内受信任。
-- 每类模型只保留一套当前配置。通用 JSON 须与既定字段匹配。只支持首帧的协议不能静默丢弃已选尾帧。发送选择与工作台现有图片分开判断。仅选择「继续查询」会沿用原任务，重新编辑后确认生成属于新提交，可能再次计费。
-- 密钥、生成记录及生成媒体独立保存在本机。主动存入资料库的文本按同步规则处理。工作台草稿、参考帧、用量不随库同步。WebDAV 使用 HTTP Basic，远端须 HTTPS，父目录验证通过后才合并。网盘内的变更和历史是明文 JSON，只使用私有目录。
+- 只改软件，不改电脑的网络、防火墙、证书、代理和安全设置，不用真实资料库测试。不安装或修改中转服务。用户主动允许单次中转才上传。直链由服务端访问，前端格式检查不保证实际可读。中转要求已安装匹配的 Agnes 技能脚本、本机配置、Python 和 OpenSSH。未配置时可用公开 HTTPS 直链。
+- 固定向 `https://apihub.agnes-ai.com/v1/videos` POST，查询从域名根路径 `/agnesapi` 发 GET，传原 video_id 和 model_name。任务 id 可能不同，不能用它代替 video_id。以顶层 status、progress 和完成时的 url 为准。中转中断不提交生成，停止等待不等于取消计费。重新编辑后确认会新建任务。
+- 生成记录仅保存文字、参数、素材类型与数量、任务编号和结果，素材栏链接和本机上传内容不写入历史。密钥由系统加密，生成库独立于提示词库。不要把敏感链接粘贴到会保存的提示词字段。每种模型仅保留一套当前配置。
 

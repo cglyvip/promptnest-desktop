@@ -52,7 +52,8 @@ async function launch() {
       if (win && !win.isDestroyed()) win.webContents.send('models:changed', id, error)
     })
   }
-  for (const action of ['configList', 'save', 'clear', 'models', 'submit', 'history', 'detail', 'asset', 'stop', 'resume', 'remove']) {
+  for (const action of ['configList', 'relayInfo', 'credentials', 'addCredential', 'removeCredential',
+    'save', 'clear', 'models', 'submit', 'history', 'detail', 'asset', 'stop', 'resume', 'remove']) {
     handle('models:' + action, (...args) => localModels()[action](...args))
   }
   handle('models:export', async id => {

@@ -3,6 +3,7 @@ import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { Readable } from 'node:stream'
 import { endpoint, providers, localService } from '../src/providers.mjs'
+import { flash, flashSpec, flashBody, mediaLink } from '../src/agnes.mjs'
 import { RATIOS } from '../src/shot-schema.mjs'
 
 const MiB = 1024 * 1024
@@ -18,6 +19,18 @@ function check(condition, message) {
 }
 function validModel(id) {
   return typeof id === 'string' && id.length > 0 && id.length <= 160 && !/[\s\x00-\x1F\x7F]/.test(id)
+}
+export function mediaExtension(value, audio) {
+  check(value instanceof Uint8Array && value.length > 24, '素材文件为空或格式无效。')
+  const header = Buffer.from(value.subarray(0, 12))
+  if (!audio) {
+    check(value.length <= 16 * MiB && header.subarray(0, 8).toString('hex') === '89504e470d0a1a0a', '图片须为 16 MB 内的 PNG。')
+    return 'png'
+  }
+  check(value.length <= 32 * MiB, '音频请限制在 32 MB 以内。')
+  if (header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8) === 'WAVE') return 'wav'
+  if (header.toString('ascii', 0, 3) === 'ID3' || header[0] === 255 && (header[1] & 0xe6) === 0xe2) return 'mp3'
+  throw new ModelError('本机参考音频仅支持 WAV 或 MP3。')
 }
 export function profile(input, saved, vault) {
   const { protocol, kind } = input
@@ -35,6 +48,11 @@ export function profile(input, saved, vault) {
   check(!path || path.length <= 160 && /^\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)*$/i.test(path), '请填写以 / 开头的相对路径，例如 /videos。')
   const model = String(input.model ?? '').trim()
   check(validModel(model), '请填写服务商的模型 ID，不能包含空格。')
+  if (protocol === 'agnes') {
+    check(base === flash.base && model === flash.model, '请选择 Agnes Flash 官方基础地址与模型。')
+  } else if (kind === 'video') {
+    check(model !== flash.model || base !== flash.base, '请为该模型选择 Agnes Video 2.5 Flash 协议。')
+  }
   const key = input.key?.trim()
   let encrypted
   if (input.anonymous) {
@@ -58,6 +76,11 @@ export function prepare(config, input) {
       ['system', 'user', 'assistant'].includes(m.role) && typeof m.content === 'string' && m.content.trim()) &&
       messages.reduce((sum, m) => sum + m.content.length, 0) <= 120000, '请填写每条消息，合计不超过 12 万字。')
   } else check(prompt && prompt.length <= 120000, '请填写生成内容，最多 12 万字。')
+  if (protocol === 'agnes') {
+    try {
+      return flashSpec({ ...input, prompt }, (value, audio) => value instanceof Uint8Array && mediaExtension(value, audio))
+    } catch (error) { throw new ModelError(error.message) }
+  }
   const { first, last } = input
   for (const frame of [first, last]) {
     if (frame) check(kind !== 'text' && frame instanceof Uint8Array && frame.byteLength <= 16 * MiB &&
@@ -81,6 +104,7 @@ function build(config, spec, frames) {
     const chat = messages || [{ role: 'user', content: prompt }]
     return protocol === 'chat' ? { model, messages: chat } : { model, input: chat, store: false }
   }
+  if (protocol === 'agnes') return flashBody(spec, frames)
   if (size) data.size = size
   const uri = bytes => 'data:image/png;base64,' + Buffer.from(bytes).toString('base64')
   if (protocol === 'ark' || protocol === 'json') {
@@ -98,6 +122,7 @@ function build(config, spec, frames) {
     }
     return data
   }
+
   if (protocol === 'images') data.n = 1
   if (seconds) data.seconds = String(seconds)
   if (!frames.first && protocol === 'images') return data
@@ -207,13 +232,14 @@ export function client(config, vault, stop, download = publicAsset) {
     headers.Authorization = 'Bearer ' + key
   }
   function call(path, signal, body) {
+    const url = protocol === 'agnes' && path.startsWith('/agnesapi?') ? new URL(path, base).href : base + path
     const options = { headers: { ...headers }, signal, redirect: 'manual', method: body ? 'POST' : 'GET' }
     if (body instanceof FormData) options.body = body
     else if (body) {
       options.headers['Content-Type'] = 'application/json'
       options.body = JSON.stringify(body)
     }
-    return fetch(base + path, options)
+    return fetch(url, options)
   }
   function timeout(ms) { return AbortSignal.any([stop, AbortSignal.timeout(ms)]) }
   return {
@@ -222,13 +248,15 @@ export function client(config, vault, stop, download = publicAsset) {
       check(Array.isArray(data?.data), '未收到模型列表。服务商可能不支持 GET /models，可手动填写。')
       return data.data.map(m => m?.id).filter(id => validModel(id) && (!key || !id.includes(key))).slice(0, 2000)
     },
-    async run(spec, frames, remote, remember) {
+    async run(spec, frames, remote, remember, taskId) {
       const signal = timeout(remote ? 120000 : 300000)
       const path = endpoint(config, spec.first)
-      const route = remote ? path + '/' + encodeURIComponent(remote) : path
+      const route = remote && protocol === 'agnes'
+        ? '/agnesapi?' + new URLSearchParams({ video_id: remote, model_name: flash.model })
+        : remote ? path + '/' + encodeURIComponent(remote) : path
       const response = await accept(await call(route, signal, remote ? null : build(config, spec, frames)))
       const limit = kind === 'video' ? 128 * MiB : 32 * MiB
-      if (kind !== 'text' && /^(image\/|video\/|application\/octet-stream)/i.test(response.headers.get('content-type'))) {
+      if (protocol !== 'agnes' && kind !== 'text' && /^(image\/|video\/|application\/octet-stream)/i.test(response.headers.get('content-type'))) {
         return media(kind, await read(response, limit))
       }
       const data = await json(response, kind === 'image' ? 48 * MiB : 4 * MiB)
@@ -249,14 +277,21 @@ export function client(config, vault, stop, download = publicAsset) {
         check(bytes.length <= limit, '图片超过 32 MB。')
         return media(kind, bytes)
       }
-      const item = data.data && !Array.isArray(data.data) ? data.data : data
-      const id = item.id ?? item.task_id ?? data.id
+      // Agnes reports the task id as "id" even when the polling key is a different video_id.
+      const agnes = protocol === 'agnes'
+      const item = !agnes && data.data && !Array.isArray(data.data) ? data.data : data
+      const id = agnes ? data.video_id : item.id ?? item.task_id ?? data.id
+      const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-][a-zA-Z0-9_.:-]{0,239}$/.test(value) && (!key || !value.includes(key))
+      const task = agnes && (data.task_id || data.id)
+      if (agnes && remote && (id != null && id !== remote || taskId && task && taskId !== task)) {
+        throw new ModelError('Agnes 视频或任务编号不匹配，已暂停下载。')
+      }
       const status = String(item.status ?? data.status ?? '').toLowerCase()
       if (remote && id && id !== remote) throw new ModelError('任务编号不匹配，已暂停下载。')
       if (!remote && id) {
-        check(typeof id === 'string' && /^[a-zA-Z0-9_-][a-zA-Z0-9_.:-]{0,239}$/.test(id) && (!key || !id.includes(key)), '任务编号无效，请到服务商检查。')
+        check(validId(id), '任务编号无效，请到服务商检查。')
         remote = id
-        remember(id)
+        remember(id, validId(task) ? task : undefined)
       }
       // A failed job can include both its ID and an error. Remember the ID
       // first. An API error without a final status can still be retried by GET.
@@ -264,17 +299,24 @@ export function client(config, vault, stop, download = publicAsset) {
         throw new ModelError('视频任务失败、已取消或过期，请在服务商查看详情。', true, true)
       }
       check(!item.error && !data.error, '服务未完成生成，请核对模型与账户记录。')
+      if (agnes) {
+        check(remote, 'Agnes 未返回可查询的 video_id，请核对平台记录。')
+        if (status === 'completed') {
+          check(mediaLink(data.url) && (!key || !data.url.includes(key)), 'Agnes 已完成，但缺少有效的 HTTPS 成片地址。')
+          return media('video', await read(await mediaURL(data.url, config, signal, download), limit))
+        }
+      }
       let result
       const url = item.content?.video_url || item.video_url || item.url || item.output?.url || data.data?.[0]?.url
-      if (url && (!status || ['completed', 'succeeded', 'success', 'done'].includes(status))) {
+      if (!agnes && url && (!status || ['completed', 'succeeded', 'success', 'done'].includes(status))) {
         result = await mediaURL(url, config, signal, download)
       } else {
         check(remote, '未收到视频任务编号或结果地址，请先核对平台记录。')
         if (['', 'pending', 'queued', 'running', 'in_progress', 'processing', 'submitted', 'waiting'].includes(status)) {
-          const value = Number(item.progress)
+          const value = item.progress == null ? NaN : Number(item.progress)
           return { pending: true, progress: Number.isFinite(value) ? Math.min(99, Math.max(0, Math.floor(value))) : null }
         }
-        check(protocol !== 'ark' && ['completed', 'succeeded', 'success', 'done'].includes(status), '视频状态或结果地址无法识别。')
+        check(protocol !== 'ark' && protocol !== 'agnes' && ['completed', 'succeeded', 'success', 'done'].includes(status), '视频状态或结果地址无法识别。')
         const contentPath = path + '/' + encodeURIComponent(remote) + '/content'
         result = await call(contentPath, signal)
         if (result.status >= 300 && result.status < 400 && result.headers.has('location')) {

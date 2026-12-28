@@ -10,14 +10,18 @@ import { RATIOS } from './shot-schema.mjs'
 import { kinds, mediaTypes, endpoint, providers } from './providers.mjs'
 import { Extract, readFrame, imageFrame, useObjectUrl } from './frames.jsx'
 import { icons, KindTabs, ModelSettings } from './ModelSettings.jsx'
+import { flash } from './agnes.mjs'
+import { flashDraft, flashSubmission, FlashFields, FlashBill, RelayConfirm } from './Agnes.jsx'
 import './generation.css'
 
-const states = { sending: '提交中', running: '生成中', paused: '已暂停', unknown: '结果待核实', done: '已完成', failed: '未成功' }
-const running = job => ['sending', 'running'].includes(job.state)
+const states = { uploading: '中转中', sending: '提交中', running: '生成中', paused: '已暂停', unknown: '结果待核实', done: '已完成', failed: '未成功' }
+const running = job => ['uploading', 'sending', 'running'].includes(job.state)
 const labels = { text: '生成文本', image: '生成图片', video: '生成视频' }
 const charges = { text: '按输入与输出用量等计费', image: '按图片数量、尺寸或用量等计费', video: '按视频时长、分辨率或用量等计费' }
 const asText = request => request.messages?.map(m => '[' + ROLES[m.role] + ']\n' + m.content).join('\n\n') ?? request.prompt
-const params = spec => [spec.size, spec.ratio, spec.seconds && spec.seconds + ' 秒', spec.first && '首帧', spec.last && '尾帧'].filter(Boolean).join(' · ')
+const params = spec => [flash.modes[spec.mode], spec.imageCount && spec.imageCount + ' 张图',
+  spec.audioCount && spec.audioCount + ' 段音频', spec.localCount && spec.localCount + ' 个中转文件',
+  spec.seed != null && '种子 ' + spec.seed, spec.size, spec.ratio, spec.seconds && spec.seconds + ' 秒', spec.first && '首帧', spec.last && '尾帧'].filter(Boolean).join(' · ')
 function init(seed) {
   return {
     title: seed.title, source: seed.source,
@@ -52,7 +56,17 @@ async function loadPNG(file) {
   } finally { bitmap.close() }
 }
 
-function Request({ form, set, choose, configs, configure, frames, selectFrame, notices, busy }) {
+function Request({ form, set, choose, configs, configure, frames, selectFrame, notices, busy, draft, selectAsset }) {
+  const editor = useRef(null)
+  function insert(token) {
+    const node = editor.current
+    const at = node.selectionStart
+    set({ prompt: form.prompt.slice(0, at) + token + form.prompt.slice(node.selectionEnd) })
+    requestAnimationFrame(() => {
+      node.focus()
+      node.setSelectionRange(at + token.length, at + token.length)
+    })
+  }
   const { kind, prompt, messages, seconds, ratio, size } = form
   const config = configs[kind]
   const isVideo = kind === 'video'
@@ -75,12 +89,13 @@ function Request({ form, set, choose, configs, configure, frames, selectFrame, n
     {messages ? messages.map((message, index) => <label key={index} className="field">{ROLES[message.role]}
       <textarea value={message.content} rows={3} aria-label={ROLES[message.role] + ' 消息 ' + (index + 1)} onChange={e =>
         set({ messages: messages.map((m, i) => i === index ? { ...m, content: e.target.value } : m) })}/></label>) :
-      <label className="field">发送内容<textarea rows={6} aria-label="发送内容" value={prompt} maxLength={120000}
+      <label className="field">发送内容<textarea ref={editor} rows={draft ? 4 : 6} aria-label="发送内容" value={prompt} maxLength={120000}
         placeholder={kind === 'text' ? '写下创意、脚本或需要优化的提示词…' : '描述想生成的画面…'}
         onChange={e => set({ prompt: e.target.value })}/></label>}
     {template && <p className="ai-warning">还有未替换的占位符，请编辑上方内容。</p>}
-    {form.reloaded && <p className="ai-warning">已载入历史文字和参数，使用当前接口。{form.needsFrames && '原请求含图片，请重新选择要发送的帧。'}确认生成将提交新请求，可能再次计费。</p>}
-    {kind !== 'text' && <>
+    {form.reloaded && <p className="ai-warning">已载入历史文字和参数，使用当前接口。{form.needsFrames && (form.flashMode ? '请重新添加原请求素材。' : '原请求含图片，请重新选择要发送的帧。')}确认生成将提交新请求，可能再次计费。</p>}
+    {draft && <FlashFields {...{ form, set, draft, insert }} select={selectAsset}/>}
+    {!draft && kind !== 'text' && <>
       <div className="ai-params">
         {multi ? <label className="field">画幅<select aria-label="生成画幅" value={ratio} onChange={e => set({ ratio: e.target.value })}>
           <option value="">按模型默认</option>{RATIOS.map(r => <option key={r}>{r}</option>)}
@@ -133,10 +148,12 @@ function Result({ job, file, usePrompt, apply, action, archive, saved, busy, stu
       <div><strong>{job.title}</strong><small>{job.model} · {formatDate(job.at, true)}</small></div>
       <span className={'ai-badge ' + job.state}>{states[job.state]}</span>
     </div>
-    {job.remote && <div className="ai-id">任务编号　{job.remote}</div>}
+    {job.remote && <div className="ai-id">{job.protocol === 'agnes' ? '视频编号' : '任务编号'}　{job.remote}
+      {job.taskId && <>　任务编号　{job.taskId}</>}
+      {job.protocol === 'agnes' && <button className="link" onClick={() => action(async () => { await api.copy(job.remote); return '已复制视频编号' })}>复制视频编号</button>}</div>}
     {running(job) && <div className="ai-working"><RefreshCw className="spinning" size={22}/>
-      <strong>{job.state === 'sending' ? '正在等待服务响应' : '正在查询原任务'}</strong>
-      {job.progress != null && <progress max="100" value={job.progress}/>}
+      <strong>{job.state === 'uploading' ? '正在中转素材，尚未提交生成' : job.state === 'sending' ? '正在等待服务响应' : '正在查询原任务'}</strong>
+      {job.progress != null && <span><progress max="100" value={job.progress}/>　{job.progress}%</span>}
       <p className="hint">关闭窗口后仍会在后台处理。可在「生成记录」查看进度。{job.remote ? '退出应用后需手动恢复查询。' : '收到结果或任务编号前请保持应用运行。'}</p>
     </div>}
     <Notice error={job.error}/>
@@ -194,8 +211,10 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
   const isVideo = form.kind === 'video'
   const first = form.kind !== 'text' && form.useFirst
   const last = isVideo && form.useLast
-  const valid = config && asText(form).trim() && (!first || frames.first) &&
-    (!last || first && frames.last && ['ark', 'json'].includes(config.protocol))
+  const [relay, setRelay] = useState(null)
+  const draft = config?.protocol === 'agnes' ? flashDraft(form, frames) : null
+  const valid = config && asText(form).trim() && (draft ? !!draft.spec :
+    (!first || frames.first) && (!last || first && frames.last && ['ark', 'json'].includes(config.protocol)))
   useEffect(() => {
     let live = true
     api.ai.profiles().then(value => { if (live) setConfigs(value) }).catch(cause => setError(errorText(cause)))
@@ -269,14 +288,28 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
       seconds: form.seconds, ratio: form.ratio }))
     setError('')
   }
-  function submit() {
-    if (!valid) return
+  function selectAsset(file, audio, update) {
+    if (!file) return
     action(async () => {
-      const submitted = await api.ai.submit({
-        ...form, revision: config.revision, title: form.title || asText(form).trim().slice(0, 42),
+      if (audio && (!/\.(mp3|wav)$/i.test(file.name) || file.size > 32 * 1024 * 1024)) throw new Error('请选择 32 MB 内的 WAV 或 MP3。')
+      update(audio ? file : await loadPNG(file))
+    })
+  }
+  function submit(confirmation) {
+    if (!valid || busy) return
+    action(async () => {
+      if (draft?.spec.localCount && !confirmation) {
+        setRelay(await api.ai.relayInfo())
+        return
+      }
+      setRelay(null)
+      const payload = draft ? await flashSubmission(draft.input, confirmation?.revision) : {
+        prompt: form.prompt, messages: form.messages, size: form.size, seconds: form.seconds, ratio: form.ratio,
         first: first ? new Uint8Array(await frames.first.arrayBuffer()) : null,
         last: last ? new Uint8Array(await frames.last.arrayBuffer()) : null,
-      })
+      }
+      const submitted = await api.ai.submit({ ...payload, kind: form.kind, source: form.source,
+        revision: config.revision, title: form.title || asText(form).trim().slice(0, 42) })
       view('result', submitted)
     })
   }
@@ -285,8 +318,9 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
     const currentShot = !request && seed.source && job.source === seed.source
     const next = init({ title: job.title, source: job.source, kind, prompt,
       ...(currentShot ? { first: seed.first, last: seed.last, ratio: seed.ratio, seconds: seed.seconds } : {}) })
-    change(request ? { ...next, messages: request.messages, size: request.size, seconds: request.seconds || '',
-      ratio: request.ratio, reloaded: true, needsFrames: request.first || request.last } : next)
+    change(request ? { ...next, messages: request.messages, size: request.mode ? '' : request.size, seconds: request.seconds || '',
+      ratio: request.ratio, flashMode: request.mode, seed: request.seed, reloaded: true,
+      needsFrames: request.first || request.last || !!request.imageCount || !!request.audioCount } : next)
     view('compose')
   }
   function archive() {
@@ -311,18 +345,18 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
   return <Modal key={screen + id} wide title={compose ? 'AI 创作' : history ? '生成记录' : '生成结果'}
     onClose={() => { if (!busy) close() }}
     footer={<div className="ai-footer">
-      {compose && config && <div className="ai-billing"><TriangleAlert size={16}/><span>
+      {compose && config && <div className="ai-billing"><TriangleAlert size={16}/>{draft ? <FlashBill draft={draft}/> : <span>
         {first ? last ? '上传首帧和尾帧。' : isVideo ? '上传首帧。' : '上传参考图。' : '仅发送文字和参数。'}
         服务商可能{charges[form.kind]}，停止等待无法撤销计费。
-      </span></div>}
+      </span>}</div>}
       <Notice error={error}/>
       <div className="group-head">
         <button className="link" disabled={busy} onClick={back}>{history ? <><ArrowLeft size={15}/>返回创作</> : <><History size={16}/>生成记录</>}</button>
         <div className="buttons">
           {compose ? <>
             <button className="btn" disabled={busy} onClick={close}>取消</button>
-            <button className="btn primary" disabled={busy || (config && !valid)} onClick={config ? submit : () => setSetting(form.kind)}>
-              <Sparkles size={16}/>{config ? '确认' + labels[form.kind] : '配置' + kinds[form.kind] + '接口'}</button>
+            <button className="btn primary" disabled={busy || (config && !valid)} onClick={config ? () => submit() : () => setSetting(form.kind)}>
+              <Sparkles size={16}/>{draft?.spec?.localCount ? '核对临时中转' : config ? '确认' + labels[form.kind] : '配置' + kinds[form.kind] + '接口'}</button>
           </> : <>
             {job && !running(job) && <button className="link warn" disabled={busy} onClick={() => setRemove(true)}><Trash2 size={15}/>删除记录</button>}
             {job && running(job) && <button className="btn" disabled={busy} onClick={() => action(() => api.ai.stop(job.id))}><Pause size={15}/>停止等待</button>}
@@ -335,10 +369,11 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
         </div>
       </div>
     </div>}>
-    {compose && <Request {...{ form, set, choose, configs, frames, selectFrame, busy }} configure={() => setSetting(form.kind)}
+    {compose && <Request {...{ form, set, choose, configs, frames, selectFrame, busy, draft, selectAsset }} configure={() => setSetting(form.kind)}
       notices={form.source === seed.source ? seed.notices : null}/>}
     {history && <HistoryList rows={rows} offset={offset} page={setOffset} select={value => view('result', value)}/>}
     {job && <Result key={job.id} {...{ job, file, usePrompt, action, archive, apply, busy, studio }} saved={saved.includes(job.id)}/>}
+    {relay && draft?.spec?.localCount > 0 && <RelayConfirm relay={relay} count={draft.spec.localCount} submit={() => submit(relay)} cancel={() => setRelay(null)}/>}
     {setting && <ModelSettings configs={configs} initialKind={setting} onChange={setConfigs} close={() => setSetting('')}/>}
     {(remove || replace) && <Modal title={remove ? '删除本机生成记录' : '替换已有参考帧'} onClose={() => { setRemove(false); setReplace(null) }}
       footer={<div className="buttons"><button className="btn" onClick={() => { setRemove(false); setReplace(null) }}>取消</button>

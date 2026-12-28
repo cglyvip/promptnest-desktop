@@ -17,6 +17,29 @@ if (socketPath && process.env.PROMPTNEST_TEST_CA) {
   const { Agent, setGlobalDispatcher } = require('undici')
   const ca = require('node:fs').readFileSync(process.env.PROMPTNEST_TEST_CA)
   setGlobalDispatcher(new Agent({ connect: { socketPath, ca } }))
+  if (process.env.PROMPTNEST_TEST_FLASH === '1') {
+    // Divert the pinned API host and the separate public asset transport to
+    // this test's pipe. Fail closed for every unrecognized destination.
+    const fetchTLS = globalThis.fetch
+    globalThis.fetch = (url, options) => {
+      const target = new URL(url)
+      if (target.origin === 'https://apihub.agnes-ai.com') target.hostname = 'promptnest.test'
+      if (target.origin !== 'https://promptnest.test') throw new Error('Unexpected API origin')
+      return fetchTLS(target.href, options)
+    }
+    const https = require('node:https')
+    const request = https.request
+    https.request = (url, options, callback) => {
+      if (url.origin !== 'https://203.0.113.9') throw new Error('Unexpected asset origin')
+      const target = new URL(url)
+      target.hostname = 'promptnest.test'
+      return request(target, { signal: options.signal, socketPath, ca, agent: false }, callback)
+    }
+    // A test confirmation dialog must never see a real relay configuration.
+    const os = require('node:os')
+    os.homedir = () => join(root, 'empty-test-home')
+    require('node:module').syncBuiltinESMExports()
+  }
 } else if (socketPath) {
   const { request } = require('node:http')
   globalThis.fetch = (url, options) => new Promise((resolve, reject) => {

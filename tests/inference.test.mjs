@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { client, describe, ModelError, prepare, profile } from '../desktop/inference.mjs'
+import { flash } from '../src/agnes.mjs'
 import { providers } from '../src/providers.mjs'
 
 const base = 'https://models.test/v1'
@@ -135,6 +136,90 @@ test('Custom JSON sends both PNGs and polls the same task at the configured path
   assert.equal(calls[1].body, undefined)
   assert.deepEqual(assets, [url])
   assert.deepEqual(ids, [id])
+})
+
+const official = { base: flash.base, model: flash.model }
+const first = 'https://media.test/first.png?sig=fixture'
+const last = 'https://media.test/last.png'
+const audio = 'https://media.test/audio.wav'
+test('Agnes Flash uses the official POST, polls video_id and accepts a task id in completed status', async t => {
+  const { calls, replies, run, assets, ids } = fixture(t, 'agnes', official)
+  const id = 'video:123'
+  const video = Buffer.alloc(32)
+  video.write('ftyp', 4, 'ascii')
+  replies.push({ video_id: id, id: 'task_a', task_id: 'task_a', status: 'queued', progress: 12 },
+    { id: 'task_a', status: 'in_progress', progress: 67, internal_progress: 0, internal_status: 'pending' },
+    { id: 'task_a', status: 'completed', internal_status: 'pending', url: 'https://media.test/result.mp4' },
+    new Response(video))
+  assert.deepEqual(await run({ mode: 'keyframe', seconds: '6', ratio: '9:16', first, last, seed: '0' }), { pending: true, progress: 12 })
+  assert.deepEqual(JSON.parse(calls[0].body), {
+    model: 'agnes-video-2.5-flash', prompt, seconds: '6', mode: 'keyframe', size: '720P', aspect_ratio: '9:16', n: 1,
+    first_frame: first, last_frame: last, seed: 0,
+  })
+  assert.deepEqual(await run({}, id), { pending: true, progress: 67 })
+  assert.deepEqual(await run({}, id), { ext: 'mp4', bytes: video })
+  const poll = ['GET', 'https://apihub.agnes-ai.com/agnesapi?video_id=video%3A123&model_name=agnes-video-2.5-flash']
+  assert.deepEqual(calls.map(({ method, url }) => [method, url]), [
+    ['POST', 'https://apihub.agnes-ai.com/v1/videos'], poll, poll,
+  ])
+  assert.deepEqual(assets, ['https://media.test/result.mp4'])
+  assert.deepEqual(ids, [id])
+})
+
+test('Agnes Flash omits unused fields in text, first, last and mixed reference requests', async t => {
+  const { calls, replies, run } = fixture(t, 'agnes', official)
+  for (const [mode, input, media] of [
+    ['text', {}, {}], ['keyframe', { first }, { first_frame: first }], ['keyframe', { last }, { last_frame: last }],
+    ['reference', { images: [last, first] }, { images: [last, first] }],
+    ['reference', { audios: [audio] }, { audios: [audio] }],
+    ['reference', { audios: [audio], images: [first] }, { audios: [audio], images: [first] }],
+  ]) {
+    replies.push({ video_id: 'v' })
+    await run({ mode, ...input })
+    assert.deepEqual(JSON.parse(calls.at(-1).body), {
+      model: flash.model, prompt, seconds: '5', size: '720P', n: 1, aspect_ratio: '16:9', mode, ...media,
+    })
+  }
+})
+
+test('Agnes Flash rejects invalid settings, private links, unsupported ratios, mixed modes and dangling tokens', () => {
+  const config = profile(settings('agnes', official), null, vault)
+  for (const change of [{ base }, { model: 'agnes-video-2.5' }, { protocol: 'videos' }]) {
+    assert.throws(() => profile(settings('agnes', { ...official, ...change }), null, vault), /Agnes/)
+  }
+  const verify = input => prepare(config, { prompt, ...input })
+  for (const seconds of [3, 13, '4.5', 0, '5e0']) assert.throws(() => verify({ seconds }), /时长/)
+  for (const ratio of flash.ratios) for (const seconds of [4, 12]) assert.equal(verify({ ratio, seconds }).seconds, seconds)
+  for (const url of ['http://cdn.test/a', 'https://127.0.0.1/a', 'https://localhost/a', 'https://10.0.0.2/a',
+    'https://[::1]/', 'https://cdn.test/a#b', 'https://a@cdn.test/a', 'data:image/png;base64,invalid']) {
+    assert.throws(() => verify({ mode: 'keyframe', first: url }), /HTTPS/)
+  }
+  for (const input of [{ ratio: '2:3' }, { size: '1080P' }, { mode: 'keyframe' }, { first }, { mode: 'reference' },
+    { mode: 'keyframe', first, images: [last] }, { seed: '1.3' }, { seed: '9007199254740992' }, { videos: [first] },
+    { mode: 'reference', images: Array(6).fill(first) }, { mode: 'reference', audios: Array(4).fill(audio) },
+    { mode: 'reference', prompt: '<Picture 2>', images: [first] }, { mode: 'reference', audios: [png] }]) {
+    assert.throws(() => verify(input), ModelError)
+  }
+  const spec = verify({ mode: 'reference', images: Array(5).fill(first), audios: Array(3).fill(audio), prompt: '<Picture 5> <Audio 3>' })
+  assert.equal(spec.imageCount, 5)
+  assert.ok(!JSON.stringify(spec).includes('media.test'))
+})
+
+test('Agnes Flash never polls a task id or falls back to content, and rejects mismatched video and failed results', async t => {
+  const { replies, run, calls, ids, assets } = fixture(t, 'agnes', official)
+  replies.push({ id: 'task_only', task_id: 'task_only' },
+    { video_id: 'other', status: 'completed', url: first },
+    { id: 'task_only', status: 'completed', video_url: first },
+    { status: 'failed', error: { detail: first } },
+    { status: 'completed', url: last }, new Response(null, { status: 410 }))
+  await assert.rejects(run(), /video_id/)
+  await assert.rejects(run({}, 'v'), /不匹配/)
+  await assert.rejects(run({}, 'v'), /成片地址/)
+  await assert.rejects(run({}, 'v'), { taskFailed: true })
+  await assert.rejects(run({}, 'v'), /410/)
+  assert.deepEqual(ids, [])
+  assert.deepEqual(assets, [last])
+  assert.equal(calls.length, 5)
 })
 
 test('Polling never downloads another task or replaces the original ID on an API error', async t => {

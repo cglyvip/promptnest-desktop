@@ -4,11 +4,12 @@ export const providers = {
   chat: { kind: 'text', name: 'Chat Completions', path: '/chat/completions' },
   responses: { kind: 'text', name: 'Responses', path: '/responses' },
   images: { kind: 'image', name: 'Images · 生成 / 编辑', path: '/images/generations' },
+  agnes: { kind: 'video', name: 'Agnes Video 2.5 Flash', path: '/videos' },
   videos: { kind: 'video', name: 'Videos · 首帧', path: '/videos' },
   ark: { kind: 'video', name: '火山方舟 · 首尾帧', path: '/contents/generations/tasks' },
   json: { kind: 'video', name: '通用 JSON · 首尾帧', path: '/videos' },
 }
-export const defaults = { text: 'chat', image: 'images', video: 'videos' }
+export const defaults = { text: 'chat', image: 'images', video: 'agnes' }
 export function endpoint(config, first = false) {
   if (config.protocol === 'images' && first) return '/images/edits'
   return config.protocol === 'json' && config.path || providers[config.protocol].path

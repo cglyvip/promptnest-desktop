@@ -128,6 +128,25 @@ try {
   await app.page.getByAltText('首帧', { exact: true }).waitFor()
   assert.deepEqual(app.errors, [])
   console.log('PASS real 0.4.2 -> current: model settings persist separately, pending edit, local draft and frame intact')
+
+  const v050 = box.path('custom-video')
+  await reopen(extractWindowsBuild('Portable', '0.5.0', box.path('v050')), v050)
+  const previous = await app.page.evaluate(async () => window.nest.ai.save({
+    kind: 'video', protocol: 'json', base: 'http://127.0.0.1:8123/v1', anonymous: true, model: 'legacy', path: '/render',
+  }))
+  const library = await snapshot()
+  await reopen(current, v050)
+  assert.deepEqual(await snapshot(), library)
+  assert.deepEqual(await app.page.evaluate(() => window.nest.ai.profiles()), previous)
+  await button('AI 创作').click()
+  await button('视频').click()
+  await button('接口设置').click()
+  assert.equal(await field('接口协议').inputValue(), 'json')
+  assert.equal(await field('提交路径').inputValue(), '/render')
+  await field('接口协议').selectOption('agnes')
+  assert.equal(await field('模型 ID').inputValue(), 'agnes-video-2.5-flash')
+  assert.deepEqual(await app.page.evaluate(() => window.nest.ai.profiles()), previous)
+  console.log('PASS real 0.5.0 -> current: custom video preset and path unchanged until explicit save')
 } finally {
   await app?.close()
   await box.clean()

@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { flash } from '../src/agnes.mjs'
 import { generation } from '../desktop/generation.mjs'
 
 const video = { kind: 'video', protocol: 'json', base: 'https://video.test/v1', path: '/clips', model: 'video-test' }
@@ -14,7 +15,7 @@ const pending = signal => new Promise((_, reject) => {
   signal.addEventListener('abort', () => reject(signal.reason), { once: true })
 })
 
-async function setup(t) {
+async function setup(t, options = {}) {
   const root = await mkdtemp(join(tmpdir(), 'promptnest-generation-'))
   const file = join(root, 'generation.sqlite')
   // Only opaque handles cross the test vault boundary. Never write keys to a test log.
@@ -28,9 +29,11 @@ async function setup(t) {
     },
     decryptString: bytes => entries.get(bytes.toString()),
   }
+  const bodies = []
   const calls = []
   const replies = []
-  t.mock.method(globalThis, 'fetch', async (url, { method, signal }) => {
+  t.mock.method(globalThis, 'fetch', async (url, { method, signal, body }) => {
+    if (typeof body === 'string') bodies.push(JSON.parse(body))
     calls.push(method + ' ' + url)
     const reply = replies.shift()
     if (!reply) throw new Error('Unexpected test request')
@@ -40,12 +43,12 @@ async function setup(t) {
   let ai
   function restart() {
     ai?.close()
-    ai = generation(file, vault, id => events.emit('change', id), { interval: 1 })
+    ai = generation(file, vault, id => events.emit('change', id), { interval: 1, ...options })
     return ai
   }
   async function settled(id) {
     const signal = AbortSignal.timeout(5000)
-    while (['sending', 'running'].includes(ai.detail(id).state)) {
+    while (['uploading', 'sending', 'running'].includes(ai.detail(id).state)) {
       await once(events, 'change', { signal })
     }
     return ai.detail(id)
@@ -57,7 +60,7 @@ async function setup(t) {
   restart()
   const key = randomBytes(32).toString('hex')
   const { revision } = ai.save({ ...video, key }).video
-  return { ai, key, file, revision, calls, replies, restart, settled }
+  return { ai, key, file, revision, calls, bodies, replies, restart, settled }
 }
 
 test('A lost POST response remains uncertain after restart and cannot be resumed or replayed', async t => {
@@ -184,4 +187,59 @@ test('Local profiles, image bytes, history and deletion are independent across r
   assert.deepEqual(final.history(), [])
   assert.deepEqual(final.configList(), { video: profiles.video })
   assert.deepEqual(calls, ['POST https://images.test/v1/images/edits'])
+})
+
+const agnes = { kind: 'video', protocol: 'agnes', base: flash.base, model: flash.model }
+test('Agnes relay mixed references retain order without leaking URLs, upload bytes or retrying on resume', async t => {
+  const picture = await readFile(new URL('../src/mark.png', import.meta.url))
+  const wav = Buffer.alloc(80)
+  wav.write('RIFF')
+  wav.write('WAVE', 8)
+  let uploads = 0
+  const relay = { async publish(files, rev) {
+    assert.equal(rev, 'approved')
+    assert.deepEqual(files.map(v => v.ext), ['png', 'wav'])
+    uploads++
+    return ['https://media.test/a.png', 'https://media.test/b.wav']
+  } }
+  const { ai, file, calls, replies, key, bodies, restart, settled } = await setup(t, { relay })
+  const { revision } = ai.save({ ...agnes, key }).video
+  const fields = { ...input(revision), mode: 'reference', images: ['https://media.test/image?signature=sample', picture], audios: [wav] }
+  assert.throws(() => ai.submit(fields), /中转/)
+  assert.equal(uploads, 0)
+  replies.push(Response.json({ video_id: 'video_b', task_id: 'task_a', status: 'queued' }), new Response(null, { status: 503 }))
+  const id = ai.submit({ ...fields, relayRevision: 'approved' })
+  assert.equal((await settled(id)).state, 'paused')
+  assert.deepEqual(bodies[0].images, [fields.images[0], 'https://media.test/a.png'])
+  assert.deepEqual(bodies[0].audios, ['https://media.test/b.wav'])
+  const app = restart()
+  assert.equal(app.detail(id).taskId, 'task_a')
+  const disk = await readFile(file)
+  assert.ok(!disk.includes('media.test') && !disk.includes(picture))
+  replies.push(Response.json({ id: 'wrong_task', status: 'completed' }), Response.json({ id: 'task_a', status: 'failed' }))
+  app.resume(id, revision)
+  assert.match((await settled(id)).error, /不匹配/)
+  app.resume(id, revision)
+  assert.equal((await settled(id)).state, 'failed')
+  assert.equal(uploads, 1)
+  const get = 'GET https://apihub.agnes-ai.com/agnesapi?video_id=video_b&model_name=agnes-video-2.5-flash'
+  assert.deepEqual(calls, ['POST ' + flash.base + '/videos', get, get, get])
+})
+
+for (const op of ['error', 'stop', 'restart']) test('Agnes relay ' + op + ' before POST never submits a job', async t => {
+  const relay = { async publish(files, rev, signal) {
+    if (op === 'error') throw new Error('private connection info')
+    return pending(signal)
+  } }
+  const { ai, calls, key, restart, settled } = await setup(t, { relay })
+  const { revision } = ai.save({ ...agnes, key }).video
+  const first = await readFile(new URL('../src/mark.png', import.meta.url))
+  const id = ai.submit({ ...input(revision), mode: 'keyframe', first, relayRevision: 'approved' })
+  if (op === 'restart') restart()
+  if (op === 'stop') ai.stop(id)
+  const job = await settled(id)
+  assert.equal(job.state, 'failed')
+  assert.match(job.error, /未提交/)
+  assert.doesNotMatch(job.error, /private/)
+  assert.deepEqual(calls, [])
 })

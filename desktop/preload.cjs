@@ -2,7 +2,11 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('nest', {
   ai: {
+    relayInfo: () => ipcRenderer.invoke('models:relayInfo'),
     profiles: () => ipcRenderer.invoke('models:configList'),
+    credentials: () => ipcRenderer.invoke('models:credentials'),
+    addCredential: input => ipcRenderer.invoke('models:addCredential', input),
+    removeCredential: id => ipcRenderer.invoke('models:removeCredential', id),
     save: input => ipcRenderer.invoke('models:save', input),
     clear: kind => ipcRenderer.invoke('models:clear', kind),
     models: input => ipcRenderer.invoke('models:models', input),

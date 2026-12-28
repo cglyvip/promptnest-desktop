@@ -1,7 +1,7 @@
 {
   "name": "promptnest-desktop",
   "productName": "PromptNest",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "AI 提示词工作台",
   "author": "PromptNest",
   "private": true,
@@ -54,6 +54,7 @@
       "src/domain.mjs",
       "src/shot-schema.mjs",
       "src/providers.mjs",
+      "src/agnes.mjs",
       "src/replica.mjs",
       "src/examples.mjs",
       "src/workspace.mjs",
