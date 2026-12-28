@@ -1,0 +1,84 @@
+{
+  "name": "promptnest-desktop",
+  "productName": "PromptNest",
+  "version": "0.5.0",
+  "description": "AI 提示词工作台",
+  "author": "PromptNest",
+  "private": true,
+  "type": "module",
+  "main": "desktop/main.cjs",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "npm run build && electron .",
+    "start": "electron .",
+    "build": "vite build",
+    "preview": "vite preview",
+    "sync": "node server/cli.mjs",
+    "sync:init": "node server/cli.mjs --init",
+    "test": "node --test tests/*.test.mjs",
+    "test:desktop": "node tests/desktop.mjs",
+    "test:pair": "node tests/two-desktops.mjs",
+    "test:studio": "node tests/studio.mjs",
+    "test:models": "node tests/models-desktop.mjs",
+    "test:upgrade": "node tests/upgrade.mjs",
+    "test:service": "node tests/service-desktops.mjs",
+    "test:webdav": "node tests/webdav-desktops.mjs",
+    "test:release": "node tests/release.mjs",
+    "test:scale": "node tests/scale.mjs",
+    "test:layout": "node tests/layout.mjs",
+    "package:win": "node node_modules/electron/install.js && npm run build && electron-builder --win nsis portable --x64 --publish never"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "^6.0.1",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "lucide-react": "1.96.0",
+    "papaparse": "^5.7.2",
+    "playwright-core": "1.66.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "undici": "7.30.5",
+    "vite": "8.4.6"
+  },
+  "build": {
+    "appId": "com.promptnest.desktop",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "desktop/**/*",
+      "THIRD-PARTY-NOTICES.txt",
+      "src/domain.mjs",
+      "src/shot-schema.mjs",
+      "src/providers.mjs",
+      "src/replica.mjs",
+      "src/examples.mjs",
+      "src/workspace.mjs",
+      "package.json",
+      "src/actions.mjs"
+    ],
+    "win": {
+      "icon": "desktop/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "PromptNest-Setup-${version}-x64.exe"
+    },
+    "publish": null,
+    "portable": {
+      "artifactName": "PromptNest-Portable-${version}-x64.exe"
+    },
+    "electronDist": "node_modules/electron/dist",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ]
+  },
+  "dependencies": {
+    "sax": "1.8.1"
+  }
+}

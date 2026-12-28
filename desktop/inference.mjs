@@ -1,0 +1,295 @@
+import { request } from 'node:https'
+import { lookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
+import { Readable } from 'node:stream'
+import { endpoint, providers, localService } from '../src/providers.mjs'
+import { RATIOS } from '../src/shot-schema.mjs'
+
+const MiB = 1024 * 1024
+export class ModelError extends Error {
+  constructor(message, terminal = false, taskFailed = false) {
+    super(message)
+    this.terminal = terminal
+    this.taskFailed = taskFailed
+  }
+}
+function check(condition, message) {
+  if (!condition) throw new ModelError(message)
+}
+function validModel(id) {
+  return typeof id === 'string' && id.length > 0 && id.length <= 160 && !/[\s\x00-\x1F\x7F]/.test(id)
+}
+export function profile(input, saved, vault) {
+  const { protocol, kind } = input
+  check(Object.hasOwn(providers, protocol) && providers[protocol].kind === kind, '请选择对应的接口协议。')
+  const original = String(input.base ?? '').trim()
+  let url
+  try { url = new URL(original) } catch { throw new ModelError('请填写完整的 API 基础地址。') }
+  check(original.length <= 512 && !/[?#\\@\s]/.test(original) && !url.username && !url.password &&
+    (url.protocol === 'https:' || url.protocol === 'http:' && localService(url)),
+  '基础地址请使用 HTTPS，不能包含账号、参数或片段。本机回环地址可用 HTTP。')
+  const base = url.href.replace(/\/+$/, '')
+  check(!Object.values(providers).some(p => base.endsWith(p.path)) && !base.endsWith('/images/edits'),
+    '请填写基础地址，例如 https://example.com/v1，接口路径会自动添加。')
+  const path = protocol === 'json' ? input.path?.trim() || '/videos' : ''
+  check(!path || path.length <= 160 && /^\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)*$/i.test(path), '请填写以 / 开头的相对路径，例如 /videos。')
+  const model = String(input.model ?? '').trim()
+  check(validModel(model), '请填写服务商的模型 ID，不能包含空格。')
+  const key = input.key?.trim()
+  let encrypted
+  if (input.anonymous) {
+    check(localService(base), '仅允许本机服务免密。')
+  } else if (key) {
+    check(/^[!-~]{1,4096}$/.test(key), '请填写 API 密钥本身，不含 Bearer 前缀或空格。')
+    check(vault.isEncryptionAvailable(), '系统凭据保护不可用，未保存密钥。')
+    encrypted = vault.encryptString(key).toString('base64')
+  } else {
+    check(saved?.encrypted && saved.base === base, '首次配置或更换基础地址后请填写 API 密钥。')
+    encrypted = saved.encrypted
+  }
+  return { kind, protocol, base, path, model, encrypted }
+}
+export function prepare(config, input) {
+  const { kind, protocol } = config
+  const prompt = input.prompt?.trim() ?? ''
+  const messages = kind === 'text' && input.messages ? input.messages.map(({ role, content }) => ({ role, content })) : null
+  if (messages) {
+    check(messages.length > 0 && messages.length <= 32 && messages.every(m =>
+      ['system', 'user', 'assistant'].includes(m.role) && typeof m.content === 'string' && m.content.trim()) &&
+      messages.reduce((sum, m) => sum + m.content.length, 0) <= 120000, '请填写每条消息，合计不超过 12 万字。')
+  } else check(prompt && prompt.length <= 120000, '请填写生成内容，最多 12 万字。')
+  const { first, last } = input
+  for (const frame of [first, last]) {
+    if (frame) check(kind !== 'text' && frame instanceof Uint8Array && frame.byteLength <= 16 * MiB &&
+      Buffer.from(frame.subarray(0, 8)).toString('hex') === '89504e470d0a1a0a', '每张参考帧须为 16 MB 以内的 PNG。')
+  }
+  check(!last || first && ['ark', 'json'].includes(protocol), '此协议不支持尾帧，或尚未选择首帧。')
+  const size = (kind === 'image' || protocol === 'videos') ? input.size?.trim().toLowerCase() || '' : ''
+  check(!size || /^\d{2,5}x\d{2,5}$/.test(size) && size.split('x').every(v => v >= 64 && v <= 8192), '请填写有效尺寸，例如 1024x1024。')
+  const hasDuration = kind === 'video' && input.seconds != null && input.seconds !== ''
+  const seconds = hasDuration ? Number(input.seconds) : 0
+  check(!hasDuration || Number.isInteger(seconds) && seconds >= 1 && seconds <= 120, '视频时长请填 1 至 120 的整数秒，或留空。')
+  const ratio = ['ark', 'json'].includes(protocol) ? input.ratio || '' : ''
+  check(!ratio || RATIOS.includes(ratio), '画幅不在支持范围内。')
+  return { prompt: messages ? '' : prompt, messages, size, seconds, ratio, first: !!first, last: !!last }
+}
+function build(config, spec, frames) {
+  const { protocol, model } = config
+  const { prompt, messages, size, seconds, ratio } = spec
+  const data = { model, prompt }
+  if (config.kind === 'text') {
+    const chat = messages || [{ role: 'user', content: prompt }]
+    return protocol === 'chat' ? { model, messages: chat } : { model, input: chat, store: false }
+  }
+  if (size) data.size = size
+  const uri = bytes => 'data:image/png;base64,' + Buffer.from(bytes).toString('base64')
+  if (protocol === 'ark' || protocol === 'json') {
+    if (seconds) data.duration = seconds
+    if (ratio) data.ratio = ratio
+    if (protocol === 'json') {
+      if (frames.first) data.image = uri(frames.first)
+      if (frames.last) data.last_frame = uri(frames.last)
+    } else {
+      delete data.prompt
+      data.content = [{ type: 'text', text: prompt }]
+      for (const key of ['first', 'last']) if (frames[key]) {
+        data.content.push({ type: 'image_url', image_url: { url: uri(frames[key]) }, role: key + '_frame' })
+      }
+    }
+    return data
+  }
+  if (protocol === 'images') data.n = 1
+  if (seconds) data.seconds = String(seconds)
+  if (!frames.first && protocol === 'images') return data
+  const body = new FormData()
+  for (const [key, value] of Object.entries(data)) body.append(key, String(value))
+  if (frames.first) body.append(protocol === 'videos' ? 'input_reference' : 'image', new Blob([frames.first], { type: 'image/png' }), 'frame.png')
+  return body
+}
+
+const messages = {
+  400: '请核对模型、参数和参考图格式。', 401: '密钥无效或已过期。', 402: '请检查服务商账户余额。',
+  403: '请检查模型权限或服务商限制。', 404: '请核对基础地址、协议、模型或任务编号。',
+  413: '请求内容过大，请缩小参考帧或精简提示词。', 422: '模型不支持这些参数，请核对尺寸、时长与参考帧。',
+  429: '达到限流或用量上限，请检查平台额度。',
+}
+async function accept(response, download = false) {
+  if (response.ok) return response
+  await response.body?.cancel()
+  const code = response.status
+  throw new ModelError((download ? '下载失败' : '接口请求失败') + '（HTTP ' + code + '）。' +
+    (download ? '结果链接可能已过期。' : messages[code] || '请检查服务商状态。'), code >= 400 && code < 500 && code !== 408 && code !== 429)
+}
+async function read(response, max) {
+  const error = '服务返回的内容超过 ' + max / MiB + ' MB。'
+  if (Number(response.headers.get('content-length')) > max) {
+    await response.body?.cancel()
+    throw new ModelError(error)
+  }
+  check(response.body, '服务未返回内容。')
+  const chunks = []
+  let bytes = 0
+  for await (const chunk of response.body) {
+    bytes += chunk.length
+    check(bytes <= max, error)
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks, bytes)
+}
+async function json(response, max = 4 * MiB) {
+  const body = await read(response, max)
+  try { return JSON.parse(body.toString('utf8')) }
+  catch { throw new ModelError('服务未返回有效 JSON，请核对基础地址和协议。') }
+}
+
+// Public result URLs may point to separate storage. Never forward API
+// credentials, including on redirects. Pin the vetted IP for this request.
+export async function publicAsset(url, signal) {
+  const host = url.hostname.replace(/^\[|\]$/g, '')
+  const records = isIP(host) ? [{ address: host, family: isIP(host) }] : await lookup(host, { all: true })
+  const record = records.find(({ address, family }) => family === 6
+    ? /^[23][0-9a-f]{3}:/i.test(address)
+    : !/^(?:0|10|127|169\.254|172\.(?:1[6-9]|2\d|3[01])|192\.(?:0|168)|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])|198\.1[89]|2(?:2[4-9]|[3-5]\d))\./.test(address))
+  check(record, '不允许从服务返回的内网地址下载。')
+  return new Promise((resolve, reject) => {
+    const req = request(url, {
+      signal, agent: false, family: record.family,
+      lookup: (_host, _options, done) => done(null, record.address, record.family),
+    }, res => {
+      const status = res.statusCode
+      if (status < 200 || [204, 205, 304].includes(status)) {
+        res.resume()
+        reject(new ModelError('下载结果为空。'))
+      } else resolve(new Response(Readable.toWeb(res), { headers: res.headers, status }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+}
+async function mediaURL(link, config, signal, download) {
+  for (let redirects = 0; redirects <= 3; redirects++) {
+    let url
+    try { url = new URL(link) } catch { throw new ModelError('服务未返回有效下载地址。') }
+    const loopback = localService(config.base) && new URL(config.base).origin === url.origin
+    check(!url.username && !url.password && (url.protocol === 'https:' || loopback), '下载地址需要为 HTTPS。')
+    const response = loopback ? await fetch(url, { redirect: 'manual', signal }) : await download(url, signal)
+    if (response.status >= 300 && response.status < 400 && response.headers.has('location')) {
+      await response.body?.cancel()
+      link = new URL(response.headers.get('location'), url).href
+      continue
+    }
+    return accept(response, true)
+  }
+  throw new ModelError('下载链接跳转过多。')
+}
+function media(kind, bytes) {
+  const tag = bytes.toString('ascii', 0, 4)
+  let ext
+  if (kind === 'image') {
+    if (bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') ext = 'png'
+    if (bytes.subarray(0, 3).toString('hex') === 'ffd8ff') ext = 'jpg'
+    if (tag === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') ext = 'webp'
+  } else {
+    if (bytes.toString('ascii', 4, 8) === 'ftyp') ext = 'mp4'
+    if (bytes.subarray(0, 4).toString('hex') === '1a45dfa3') ext = 'webm'
+  }
+  check(ext && bytes.length > 24, '返回内容不是支持的' + (kind === 'image' ? ' PNG、JPG 或 WebP 图片。' : ' MP4 或 WebM 视频。'))
+  return { bytes, ext }
+}
+
+export function client(config, vault, stop, download = publicAsset) {
+  const { base, protocol, encrypted, kind } = config
+  const headers = {}
+  let key
+  if (encrypted) {
+    try { key = vault.decryptString(Buffer.from(encrypted, 'base64')) }
+    catch { throw new ModelError('无法读取已保存的密钥，请重新填写。') }
+    headers.Authorization = 'Bearer ' + key
+  }
+  function call(path, signal, body) {
+    const options = { headers: { ...headers }, signal, redirect: 'manual', method: body ? 'POST' : 'GET' }
+    if (body instanceof FormData) options.body = body
+    else if (body) {
+      options.headers['Content-Type'] = 'application/json'
+      options.body = JSON.stringify(body)
+    }
+    return fetch(base + path, options)
+  }
+  function timeout(ms) { return AbortSignal.any([stop, AbortSignal.timeout(ms)]) }
+  return {
+    async models() {
+      const data = await json(await accept(await call('/models', timeout(20000))))
+      check(Array.isArray(data?.data), '未收到模型列表。服务商可能不支持 GET /models，可手动填写。')
+      return data.data.map(m => m?.id).filter(id => validModel(id) && (!key || !id.includes(key))).slice(0, 2000)
+    },
+    async run(spec, frames, remote, remember) {
+      const signal = timeout(remote ? 120000 : 300000)
+      const path = endpoint(config, spec.first)
+      const route = remote ? path + '/' + encodeURIComponent(remote) : path
+      const response = await accept(await call(route, signal, remote ? null : build(config, spec, frames)))
+      const limit = kind === 'video' ? 128 * MiB : 32 * MiB
+      if (kind !== 'text' && /^(image\/|video\/|application\/octet-stream)/i.test(response.headers.get('content-type'))) {
+        return media(kind, await read(response, limit))
+      }
+      const data = await json(response, kind === 'image' ? 48 * MiB : 4 * MiB)
+      check(data && (kind === 'video' || !data.error), '服务未完成生成，请核对模型与账户记录。')
+      if (kind === 'text') {
+        const text = protocol === 'responses' ? data.output_text ?? data.output?.flatMap(item =>
+          item.content?.filter(part => part.type === 'output_text').map(part => part.text) ?? []).join('\n') : data.choices?.[0]?.message?.content
+        check(typeof text === 'string' && text.trim() && (!data.status || data.status === 'completed') &&
+          !['length', 'content_filter', 'tool_calls', 'function_call'].includes(data.choices?.[0]?.finish_reason), '模型未返回完整文本，请检查输出限制和内容。')
+        check(!key || !text.includes(key), '返回内容异常，已停止保存。')
+        return { text }
+      }
+      if (kind === 'image') {
+        const image = data.data?.[0]
+        check(image && (image.b64_json || image.url), '缺少 data[0].b64_json 或 data[0].url。')
+        const bytes = image.b64_json ? Buffer.from(image.b64_json, 'base64') :
+          await read(await mediaURL(image.url, config, signal, download), limit)
+        check(bytes.length <= limit, '图片超过 32 MB。')
+        return media(kind, bytes)
+      }
+      const item = data.data && !Array.isArray(data.data) ? data.data : data
+      const id = item.id ?? item.task_id ?? data.id
+      const status = String(item.status ?? data.status ?? '').toLowerCase()
+      if (remote && id && id !== remote) throw new ModelError('任务编号不匹配，已暂停下载。')
+      if (!remote && id) {
+        check(typeof id === 'string' && /^[a-zA-Z0-9_-][a-zA-Z0-9_.:-]{0,239}$/.test(id) && (!key || !id.includes(key)), '任务编号无效，请到服务商检查。')
+        remote = id
+        remember(id)
+      }
+      // A failed job can include both its ID and an error. Remember the ID
+      // first. An API error without a final status can still be retried by GET.
+      if (['failed', 'error', 'cancelled', 'canceled', 'expired'].includes(status)) {
+        throw new ModelError('视频任务失败、已取消或过期，请在服务商查看详情。', true, true)
+      }
+      check(!item.error && !data.error, '服务未完成生成，请核对模型与账户记录。')
+      let result
+      const url = item.content?.video_url || item.video_url || item.url || item.output?.url || data.data?.[0]?.url
+      if (url && (!status || ['completed', 'succeeded', 'success', 'done'].includes(status))) {
+        result = await mediaURL(url, config, signal, download)
+      } else {
+        check(remote, '未收到视频任务编号或结果地址，请先核对平台记录。')
+        if (['', 'pending', 'queued', 'running', 'in_progress', 'processing', 'submitted', 'waiting'].includes(status)) {
+          const value = Number(item.progress)
+          return { pending: true, progress: Number.isFinite(value) ? Math.min(99, Math.max(0, Math.floor(value))) : null }
+        }
+        check(protocol !== 'ark' && ['completed', 'succeeded', 'success', 'done'].includes(status), '视频状态或结果地址无法识别。')
+        const contentPath = path + '/' + encodeURIComponent(remote) + '/content'
+        result = await call(contentPath, signal)
+        if (result.status >= 300 && result.status < 400 && result.headers.has('location')) {
+          await result.body?.cancel()
+          result = await mediaURL(new URL(result.headers.get('location'), base + contentPath).href, config, signal, download)
+        } else await accept(result)
+      }
+      return media('video', await read(result, limit))
+    },
+  }
+}
+
+export function describe(error) {
+  if (error instanceof ModelError) return error.message
+  if (error.name === 'TimeoutError' || /TIMEOUT|TIMEDOUT/.test(error.cause?.code)) return '请求超时。'
+  if (error.code === 'ERR_SQLITE_ERROR') return '本机记录写入失败，请检查磁盘空间。'
+  return '连接或读取失败，请核对地址、网络及证书。'
+}

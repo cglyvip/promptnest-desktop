@@ -1,0 +1,37 @@
+const { contextBridge, ipcRenderer } = require('electron')
+
+contextBridge.exposeInMainWorld('nest', {
+  ai: {
+    profiles: () => ipcRenderer.invoke('models:configList'),
+    save: input => ipcRenderer.invoke('models:save', input),
+    clear: kind => ipcRenderer.invoke('models:clear', kind),
+    models: input => ipcRenderer.invoke('models:models', input),
+    submit: input => ipcRenderer.invoke('models:submit', input),
+    history: offset => ipcRenderer.invoke('models:history', offset),
+    detail: id => ipcRenderer.invoke('models:detail', id),
+    asset: id => ipcRenderer.invoke('models:asset', id),
+    export: id => ipcRenderer.invoke('models:export', id),
+    stop: id => ipcRenderer.invoke('models:stop', id),
+    resume: (id, revision) => ipcRenderer.invoke('models:resume', id, revision),
+    remove: id => ipcRenderer.invoke('models:remove', id),
+    subscribe(callback) {
+      const listener = (_event, id, error) => callback(id, error)
+      ipcRenderer.on('models:changed', listener)
+      return () => ipcRenderer.removeListener('models:changed', listener)
+    },
+  },
+  read: () => ipcRenderer.invoke('library:read'),
+  change: command => ipcRenderer.invoke('library:change', command),
+  copy: value => ipcRenderer.invoke('library:copy', value),
+  saveFrame: (bytes, name) => ipcRenderer.invoke('frame:save', bytes, name),
+  exportFile: (format, value) => ipcRenderer.invoke('library:export', format, value),
+  chooseFolder: () => ipcRenderer.invoke('sync:choose-folder'),
+  configure: settings => ipcRenderer.invoke('sync:configure', settings),
+  sync: () => ipcRenderer.invoke('sync:run'),
+  testWebdav: settings => ipcRenderer.invoke('sync:test-webdav', settings),
+  subscribe(callback) {
+    const listener = (_event, value) => callback(value)
+    ipcRenderer.on('library:snapshot', listener)
+    return () => ipcRenderer.removeListener('library:snapshot', listener)
+  },
+})
