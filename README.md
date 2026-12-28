@@ -4,7 +4,7 @@ Windows x64 · 0.5.0
 
 整理各类提示词，填写变量、恢复版本、跨设备精修镜头。桌面端可以分别接入文本、图片和视频模型，在同一个工作台完成从写词到成片、取帧和续拍的流程。单独使用提示词库和工作台无需模型接口。
 
-[打开免安装版](release/PromptNest-Portable-0.5.0-x64.exe) · [安装程序](release/PromptNest-Setup-0.5.0-x64.exe) · [接口设置截图](release/PromptNest-Models-0.5.0.png) · [提交预览](release/PromptNest-Create-0.5.0.png) · [生成记录](release/PromptNest-History-0.5.0.png) · [文件校验值](release/SHA256SUMS.txt)
+Windows 交付包、截图和校验文件位于本地 `release/` 目录，未纳入 Git 仓库。可用 `npm run package:win` 重新生成 Windows x64 安装包和免安装包。
 
 ## 接入模型并完成第一段视频
 
@@ -90,7 +90,7 @@ Windows x64 · 0.5.0
 
 ## 第一次使用
 
-1. 先关闭旧版，再打开 [免安装版](release/PromptNest-Portable-0.5.0-x64.exe)，或运行 [安装程序](release/PromptNest-Setup-0.5.0-x64.exe)。两个版本在同一 Windows 用户下共用资料库。当前构建未签名。
+1. 先关闭旧版，再打开本地 `release/` 目录中的免安装版，或运行安装程序。两个版本在同一 Windows 用户下共用资料库。当前构建未签名。
 2. 点击左侧的「生图提示词」或「视频生成」。首次启动会显示七条可编辑示例，每个内置类型各一条。
 3. 打开「电影感城市街拍」，切换到「填写变量」，换掉人物、地点和画幅。右侧会显示替换结果。取消「包含专用字段」可以只复制正文。需要把常用内容留在模板里时，点「保存为默认值」。
 4. 在「模板内容」点「复制原文」可以保留变量。参数行末的复制按钮可单独取出负面提示词或分镜原文。
@@ -152,7 +152,7 @@ Windows x64 · 0.5.0
 
 适用于有 Node.js 运行环境和 HTTPS 入口的个人用户。一个服务实例对应一个共享资料库，持有访问密钥的设备均可读写。服务端使用独立 SQLite 文件。
 
-1. 将 [同步服务压缩包](release/PromptNest-SyncServer-0.1.0.zip) 解压到服务主机。已在 Node.js 24 上测试，服务只使用 Node.js 内置模块。
+1. 将本地 `release/PromptNest-SyncServer-0.1.0.zip` 解压到服务主机。已在 Node.js 24 上测试，服务只使用 Node.js 内置模块。
 2. 在解压后的目录执行以下两条命令。初始化只需一次。
 
 ```powershell
