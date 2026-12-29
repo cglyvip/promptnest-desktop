@@ -26,7 +26,7 @@ const hints = {
   ark: '基础地址包含 /api/v3。支持文生视频，也可把首帧和尾帧按角色传给支持的模型。',
   json: '以 JSON 提交 model、prompt，可选 duration、ratio、image、last_frame。查询时在提交路径后追加 /任务编号。需要匹配此格式的服务。',
 }
-const { flash, agnesSites = { com: { name: '国际站', base: flash.base } }, agnesImageModels = [] } = agnesDefinitions
+const { flash, agnesSites = { com: { name: '国际站', base: flash.base } }, agnesImageModels = [], agnesVideoModels = [flash.model] } = agnesDefinitions
 const isAgnes = protocol => protocol === 'agnes' || protocol === 'agnesImage'
 
 function siteFields(site, saved) {
@@ -164,12 +164,14 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
           ? <select aria-label="模型 ID" value={form.model} disabled={busy} onChange={e => update({ model: e.target.value })}>
             {agnesImageModels.map(id => <option key={id} value={id}>{id}</option>)}
           </select>
-          : <input aria-label="模型 ID" readOnly value={form.model}/>}</label>}
+          : <select aria-label="模型 ID" value={form.model} disabled={busy || agnesVideoModels.length === 1} onChange={e => update({ model: e.target.value })}>
+            {agnesVideoModels.map(id => <option key={id} value={id}>{id} · 免费</option>)}
+          </select>}</label>}
       </div>
       {form.protocol === 'json' && <label className="field">提交路径<input aria-label="提交路径" value={form.path}
         placeholder="/videos" disabled={busy} onChange={e => update({ path: e.target.value })}/></label>}
       <div className="ai-protocol"><code>POST {form.base.trim().replace(/\/+$/, '') || '…'}{endpoint(form)}</code>
-        {form.protocol === 'agnes' && <code>GET /agnesapi?video_id=…&amp;model_name={flash.model}</code>}
+        {form.protocol === 'agnes' && <code>GET /agnesapi?video_id=…&amp;model_name={form.model}</code>}
         <div>{hints[form.protocol]}</div></div>
       {agnes ? <div className="credential-panel">
         <p className="hint">{agnesSites[form.site].name}凭证与{form.site === 'cn' ? '国际站' : '国内站'}完全独立。可勾选多个 key，提交新任务时按顺序轮换使用。</p>

@@ -5,6 +5,10 @@ export const agnesSites = {
   cn: { name: '国内站', base: 'https://api.agnes-ai.cn/v1' },
 }
 export const agnesImageModels = ['agnes-image-2.5-flash', 'agnes-image-2.1-flash']
+// Agnes currently publishes this Flash video model as the free model. Keep the
+// list explicit so another official free model can be added without changing
+// the credential or request plumbing.
+export const agnesVideoModels = ['agnes-video-2.5-flash']
 export const flash = {
   base: agnesSites.com.base, model: 'agnes-video-2.5-flash',
   ratios: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
@@ -59,8 +63,8 @@ export function flashSpec(input, isFile) {
   return { mode, prompt, messages: null, size: '720P', seconds: Number(seconds), ratio: ratio || '16:9',
     ...(hasSeed ? { seed: Number(seed) } : {}), first: !!first, last: !!last, imageCount: images.length, audioCount: audios.length, localCount }
 }
-export function flashBody({ prompt, size, mode, seconds, seed, ratio }, { first, last, images, audios } = {}) {
-  const body = { model: flash.model, prompt, size, mode, seconds: String(seconds), aspect_ratio: ratio, n: 1 }
+export function flashBody({ model = flash.model, prompt, size, mode, seconds, seed, ratio }, { first, last, images, audios } = {}) {
+  const body = { model, prompt, size, mode, seconds: String(seconds), aspect_ratio: ratio, n: 1 }
   if (seed != null) body.seed = seed
   if (mode === 'keyframe') {
     if (first) body.first_frame = first

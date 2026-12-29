@@ -3,7 +3,7 @@ import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { Readable } from 'node:stream'
 import { endpoint, providers, localService } from '../src/providers.mjs'
-import { agnesImageModels, agnesSites, flash, flashSpec, flashBody, mediaLink } from '../src/agnes.mjs'
+import { agnesImageModels, agnesVideoModels, agnesSites, flash, flashSpec, flashBody, mediaLink } from '../src/agnes.mjs'
 import { RATIOS } from '../src/shot-schema.mjs'
 
 const MiB = 1024 * 1024
@@ -53,7 +53,7 @@ export function profile(input, saved, vault) {
   if (agnes) {
     const site = Object.keys(agnesSites).find(name => agnesSites[name].base === base)
     check(site && (!input.site || input.site === site), '请选择与 Agnes 站点匹配的官方基础地址。')
-    if (protocol === 'agnes') check(model === flash.model, '请选择 Agnes Flash 官方模型。')
+    if (protocol === 'agnes') check(agnesVideoModels.includes(model), '请选择 Agnes 官方视频模型。')
     else check(agnesImageModels.includes(model), '请选择 Agnes 官方图片模型。')
   } else if (kind === 'video') {
     check(model !== flash.model || base !== flash.base, '请为该模型选择 Agnes Video 2.5 Flash 协议。')
@@ -116,7 +116,7 @@ export function build(config, spec, frames) {
     const chat = messages || [{ role: 'user', content: prompt }]
     return protocol === 'chat' ? { model, messages: chat } : { model, input: chat, store: false }
   }
-  if (protocol === 'agnes') return flashBody(spec, frames)
+  if (protocol === 'agnes') return flashBody({ ...spec, model }, frames)
   if (size) data.size = size
   const uri = bytes => 'data:image/png;base64,' + Buffer.from(bytes).toString('base64')
   if (protocol === 'agnesImage') {
@@ -270,7 +270,7 @@ export function client(config, vault, stop, download = publicAsset) {
       const signal = timeout(remote ? 120000 : 300000)
       const path = endpoint(config, spec.first)
       const route = remote && protocol === 'agnes'
-        ? '/agnesapi?' + new URLSearchParams({ video_id: remote, model_name: flash.model })
+        ? '/agnesapi?' + new URLSearchParams({ video_id: remote, model_name: config.model })
         : remote ? path + '/' + encodeURIComponent(remote) : path
       const response = await accept(await call(route, signal, remote ? null : build(config, spec, frames)))
       const limit = kind === 'video' ? 128 * MiB : 32 * MiB

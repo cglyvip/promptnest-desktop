@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
-import { agnesImageModels, agnesSites, flash } from '../src/agnes.mjs'
+import { agnesImageModels, agnesSites, agnesVideoModels, flash } from '../src/agnes.mjs'
 import { credentialProvider } from '../desktop/credentials.mjs'
 import { build, prepare, profile } from '../desktop/inference.mjs'
 
@@ -57,6 +57,15 @@ test('Agnes image profiles accept both free Flash models and reject a video mode
     assert.doesNotThrow(() => profile({ kind: 'image', protocol: 'agnesImage', site: 'com', base: agnesSites.com.base, model, key: 'image-key' }, null, v))
   }
   assert.throws(() => profile({ kind: 'image', protocol: 'agnesImage', site: 'com', base: agnesSites.com.base, model: flash.model, key: 'image-key' }, null, v), /图片模型/)
+})
+
+test('Agnes video profiles accept the free model on either independent site', () => {
+  const v = vault()
+  for (const site of Object.keys(agnesSites)) {
+    for (const model of agnesVideoModels) {
+      assert.doesNotThrow(() => profile({ kind: 'video', protocol: 'agnes', site, base: agnesSites[site].base, model, key: 'video-key' }, null, v))
+    }
+  }
 })
 
 test('Agnes Image Flash builds the documented JSON payload for generation and reference-image editing', () => {
