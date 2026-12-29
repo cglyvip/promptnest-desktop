@@ -31,7 +31,7 @@ const isAgnes = protocol => protocol === 'agnes' || protocol === 'agnesImage'
 
 function siteFields(site, saved) {
   return { site, base: agnesSites[site].base, key: '', credentialLabel: '', anonymous: false,
-    credentialId: saved?.site === site ? saved.credentialId : '' }
+    credentialIds: saved?.site === site ? (saved.credentialIds || (saved.credentialId ? [saved.credentialId] : [])) : [] }
 }
 
 function initial(kind, config, protocol = config?.protocol || defaults[kind]) {
@@ -51,6 +51,7 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
   const [error, setError] = useState('')
   const [models, setModels] = useState(null)
   const [confirm, setConfirm] = useState('')
+  const [deleteId, setDeleteId] = useState('')
   const [credentials, setCredentials] = useState(null)
   const [vaultError, setVaultError] = useState('')
   const [added, setAdded] = useState('')
@@ -58,8 +59,13 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
   const form = forms[kind] || initial(kind, saved)
   const agnes = isAgnes(form.protocol)
   const available = credentials?.filter(item => item.site === form.site) || []
-  const selected = available.find(item => item.id === form.credentialId)
-  const inUse = selected && Object.values(configs).filter(c => c.credentialId === selected.id).map(c => kinds[c.kind])
+  const selectedIds = Array.isArray(form.credentialIds) ? form.credentialIds : form.credentialId ? [form.credentialId] : []
+  const deleteTarget = available.find(item => item.id === deleteId)
+  const selectedItems = available.filter(item => selectedIds.includes(item.id))
+  const inUse = selectedItems.flatMap(item => Object.values(configs)
+    .filter(c => (c.credentialIds || [c.credentialId]).includes(item.id)).map(c => kinds[c.kind]))
+  const usersOf = id => [...new Set(Object.values(configs)
+    .filter(c => (c.credentialIds || [c.credentialId]).includes(id)).map(c => kinds[c.kind]))]
   useEffect(() => {
     let live = true
     api.ai.credentials().then(list => { if (live) setCredentials(list) })
@@ -78,7 +84,7 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
   let local = false
   try { local = localService(form.base) } catch { /* Address is still being typed. */ }
   const canReuse = saved?.hasKey && form.base.trim().replace(/\/+$/, '') === saved.base
-  function reset() { setModels(null); setError(''); setConfirm(''); setAdded('') }
+  function reset() { setModels(null); setError(''); setConfirm(''); setDeleteId(''); setAdded('') }
   function update(patch) {
     if (patch.model === undefined) reset()
     else setError('')
@@ -93,19 +99,24 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
       else if (action === 'add') {
         const item = await api.ai.addCredential({ site: form.site, label: form.credentialLabel, key: form.key })
         setCredentials(prev => [...prev, item])
-        update({ key: '', credentialLabel: '' })
+        update({ key: '', credentialLabel: '', credentialIds: [...new Set([...selectedIds, item.id])] })
         setAdded(item.label)
       }
       else if (action === 'delete') {
-        const next = await api.ai.removeCredential(selected.id)
+        if (!deleteTarget) throw new Error('找不到待删除的凭证。')
+        const next = await api.ai.removeCredential(deleteTarget.id)
         setCredentials(next)
-        setForms(prev => Object.fromEntries(Object.entries(prev).map(([name, draft]) =>
-          [name, draft?.credentialId === selected.id ? { ...draft, credentialId: '' } : draft])))
+        setForms(prev => Object.fromEntries(Object.entries(prev).map(([name, draft]) => {
+          const currentIds = draft && (draft.credentialIds || [draft.credentialId]).filter(Boolean)
+          if (!draft || !currentIds.includes(deleteTarget.id)) return [name, draft]
+          const ids = currentIds.filter(id => id !== deleteTarget.id)
+          return [name, { ...draft, credentialIds: ids, credentialId: ids[0] || '' }]
+        })))
         reset()
       } else {
         if (action === 'save' && agnes) {
-          if (form.credentialId && !selected) throw new Error('当前凭证不可用，请重新选择。')
-          if (!form.credentialId && !form.key.trim()) throw new Error('请选用本站已有凭证，或填写新凭证的 API 密钥。')
+          if (selectedIds.some(id => !available.some(item => item.id === id))) throw new Error('当前轮换池中有不可用凭证，请重新选择。')
+          if (!selectedIds.length && !form.key.trim()) throw new Error('请至少选择一个轮换凭证，或填写新的 API 密钥。')
         }
         const next = action === 'clear' ? await api.ai.clear(kind) : await api.ai.save(form)
         const item = next[kind]
@@ -161,32 +172,33 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
         {form.protocol === 'agnes' && <code>GET /agnesapi?video_id=…&amp;model_name={flash.model}</code>}
         <div>{hints[form.protocol]}</div></div>
       {agnes ? <div className="credential-panel">
-        {!agnesSites.cn && <p className="hint">当前版本仅提供国际站。请勿在国际站填写国内站密钥。</p>}
-        <div className="credential-row">
-          <label className="field">当前凭证 · {agnesSites[form.site].name}已存 {available.length} 个
-            <select aria-label="当前凭证" disabled={busy || !credentials} value={form.credentialId || ''}
-              onChange={e => update({ credentialId: e.target.value, key: '', credentialLabel: '' })}>
-              <option value="">＋ 新增凭证</option>
-              {available.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-            </select>
-          </label>
-          {selected ? <>
-            <button className="btn" disabled={busy} onClick={() => update({ credentialId: '', key: '', credentialLabel: '' })}>
-              <Plus size={15}/>新增凭证</button>
-            <button className="btn warn" disabled={busy || inUse.length > 0} onClick={() => { setError(''); setConfirm('delete') }}>
-              <Trash2 size={15}/>删除凭证</button>
-          </> : <button className="btn" disabled={busy || !credentials || !form.key.trim()} onClick={() => invoke('add')}>
-            <Plus size={15}/>添加并继续</button>}
+        <p className="hint">{agnesSites[form.site].name}凭证与{form.site === 'cn' ? '国际站' : '国内站'}完全独立。可勾选多个 key，提交新任务时按顺序轮换使用。</p>
+        <div className="credential-list" role="group" aria-label="轮换凭证池">
+          <strong>{agnesSites[form.site].name}轮换凭证池 · 已存 {available.length} 个，已选 {selectedItems.length} 个</strong>
+          {available.map(item => <div className="credential-option" key={item.id}>
+            <label><input type="checkbox" checked={selectedIds.includes(item.id)} disabled={busy}
+              onChange={e => update({ credentialIds: e.target.checked
+                ? [...new Set([...selectedIds, item.id])]
+                : selectedIds.filter(id => id !== item.id) })}/>
+              <span>{item.label}</span>
+            </label>
+            <button type="button" className="credential-delete" aria-label={'删除凭证 ' + item.label}
+              disabled={busy || usersOf(item.id).length > 0} title={usersOf(item.id).length ? '先从已保存的接口轮换池中移除' : '删除本机凭证'}
+              onClick={() => { setDeleteId(item.id); setError(''); setConfirm('delete') }}><Trash2 size={14}/></button>
+          </div>)}
+          {!available.length && <p className="hint">还没有此站点的凭证，请在下方添加第一个 key。</p>}
         </div>
-        {!form.credentialId && <div className="credential-row">
+        <div className="credential-row">
           <label className="field">凭证名称（可选）<input aria-label="凭证名称" autoComplete="off" maxLength={48}
             placeholder="留空自动命名，请勿填写密钥" value={form.credentialLabel} disabled={busy}
             onChange={e => update({ credentialLabel: e.target.value })}/></label>
           {keyInput}
-        </div>}
-        {added && <div className="ai-saved" role="status"><Check size={15}/>已添加「{added}」，可继续添加或从上方选择。</div>}
-        <p className="hint">{inUse?.length > 0 ? '已用于' + inUse.join('、') + '接口，更换或清除这些接口后可删除。' :
-          !selected && '“添加并继续”仅保存凭证。'}同一站点的图片和视频可选用同一凭证。保存接口后生效。</p>
+          <button className="btn" disabled={busy || !credentials || !form.key.trim()} onClick={() => invoke('add')}>
+            <Plus size={15}/>添加到轮换池</button>
+        </div>
+        {added && <div className="ai-saved" role="status"><Check size={15}/>已添加「{added}」，可继续添加更多 key。</div>}
+        <p className="hint">{inUse.length > 0 ? '已选凭证正在用于' + [...new Set(inUse)].join('、') + '接口，更换或清除这些接口后可删除。' : ''}
+          每次新生成按轮换池选择一个 key，同一任务的查询会固定使用该 key。保存接口后生效。</p>
         <Notice error={vaultError}/>
       </div> : keyInput}
       {local && <label className="check"><input type="checkbox" checked={form.anonymous} disabled={busy}
@@ -206,8 +218,8 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
       footer={<div className="buttons"><button className="btn" disabled={busy} onClick={cancelConfirm}>返回</button>
         <button className="btn danger" disabled={busy} onClick={() => confirm === 'discard' ? close() : invoke(confirm)}>
           {clear ? '确认清除' : deleting ? '确认删除凭证' : '放弃更改'}</button></div>}>
-      {clear ? <p>清除本机的{kinds[kind]}接口{saved.credentialId ? '配置，独立保存的凭证和已有生成记录仍保留。' : '及密钥，已有生成记录仍保留。'}</p>
-        : deleting ? <p>将从本机永久删除{agnesSites[form.site].name}的「{selected.label}」及其密钥，删除后无法恢复。</p>
+      {clear ? <p>清除本机的{kinds[kind]}接口{saved.credentialIds?.length || saved.credentialId ? '配置，独立保存的凭证和已有生成记录仍保留。' : '及密钥，已有生成记录仍保留。'}</p>
+        : deleting ? <p>将从本机永久删除{agnesSites[form.site].name}的「{deleteTarget?.label || '所选凭证'}」及其密钥，删除后无法恢复。</p>
           : <p>当前有接口设置尚未保存。关闭后会丢弃这些修改，单独添加的凭证仍保留。</p>}
       <Notice error={error}/>
     </Modal>}

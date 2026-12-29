@@ -1,6 +1,12 @@
 // Shared by Electron and the renderer. Do not place signed URLs in receipts.
+// The two sites use independent credentials and must never share a key pool.
+export const agnesSites = {
+  com: { name: '国际站', base: 'https://apihub.agnes-ai.com/v1' },
+  cn: { name: '国内站', base: 'https://api.agnes-ai.cn/v1' },
+}
+export const agnesImageModels = ['agnes-image-2.5-flash', 'agnes-image-2.1-flash']
 export const flash = {
-  base: 'https://apihub.agnes-ai.com/v1', model: 'agnes-video-2.5-flash',
+  base: agnesSites.com.base, model: 'agnes-video-2.5-flash',
   ratios: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
   modes: { text: '文生视频', keyframe: '首尾帧', reference: '图片 / 音频参考' },
 }

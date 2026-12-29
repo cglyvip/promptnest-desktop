@@ -13,11 +13,14 @@ const box = await sandbox()
 const packaged = process.env.PROMPTNEST_PACKAGE
 const archive = packaged ? resolve(dirname(packaged), 'resources/app.asar') : ''
 const socketPath = process.platform === 'win32' ? '\\\\.\\pipe\\promptnest-' + randomUUID() : box.path('service.sock')
-const keys = ['text', 'image', 'video'].map(() => randomBytes(32).toString('hex'))
+const keys = ['text', 'image', 'video', 'video-second'].map(() => randomBytes(32).toString('hex'))
 const profiles = [['文本', 'chat', 'text'], ['图片', 'images', 'image'], ['视频', 'videos', 'video']]
 const text = '深蓝的夜色中，一盏橙色台灯照亮木桌上的白瓷杯。竖构图，柔和的窗光。'
 const calls = []
 const faults = []
+const agnesKeysUsed = []
+let agnesTaskKey = ''
+let rateLimitedTextOnce = false
 const smoke = async (path, args) => {
   execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=0x163653:s=180x320:d=1:r=25',
     '-vf', 'drawbox=x=40:y=130:w=100:h=90:color=0xe68038:t=fill', ...args, box.path(path)], { windowsHide: true })
@@ -89,8 +92,9 @@ try {
           res.writeHead(200, { 'Content-Type': 'video/mp4' })
           return res.end(video)
         }
-        assert.ok(headers.authorization === 'Bearer ' + keys[2], 'Agnes credential mismatch')
+        assert.ok(['Bearer ' + keys[2], 'Bearer ' + keys[3]].includes(headers.authorization), 'Agnes credential mismatch')
         if (method === 'GET') {
+          assert.equal(headers.authorization, agnesTaskKey, 'Agnes task query must keep its submission key')
           assert.equal(url, '/agnesapi?video_id=video_42&model_name=agnes-video-2.5-flash')
           return reply({ id: 'task_7', status: finish ? 'completed' : 'in_progress', progress: finish ? 100 : 51,
             internal_status: 'pending', internal_progress: 0, url: 'https://203.0.113.9/asset.mp4' })
@@ -98,6 +102,8 @@ try {
         assert.equal(url, '/v1/videos')
         assert.equal(headers['content-type'], 'application/json')
         const fields = JSON.parse(body)
+        agnesKeysUsed.push(headers.authorization)
+        agnesTaskKey = headers.authorization
         assert.equal(fields.model, 'agnes-video-2.5-flash')
         assert.equal(fields.n, 1)
         assert.equal(fields.size, '720P')
@@ -108,6 +114,11 @@ try {
         }
         if (fields.mode === 'text') {
           assert.ok(!fields.first_frame && !fields.last_frame && !fields.images && !fields.audios)
+          if (!rateLimitedTextOnce) {
+            rateLimitedTextOnce = true
+            res.writeHead(429, { 'Content-Type': 'application/json' })
+            return res.end(JSON.stringify({ error: { message: 'limited' } }))
+          }
           return reply({ status: 'queued', id: 'task_without_poll_id' })
         }
         assert.equal(fields.mode, 'reference')
@@ -367,6 +378,9 @@ try {
   await button('接口设置').click()
   await label('接口协议').selectOption('agnes')
   await label('API 密钥').fill(keys[2])
+  await button('添加到轮换池').click()
+  await label('API 密钥').fill(keys[3])
+  await button('添加到轮换池').click()
   await button('保存视频接口').click()
   await page.getByText(/视频接口已保存/).waitFor()
   await button('完成').click()
@@ -436,7 +450,8 @@ try {
   await button('文生视频').click()
   await button('确认生成视频').click()
   await page.getByText('结果待核实', { exact: true }).waitFor()
-  assert.equal(calls.filter(c => c.startsWith('POST')).length, 10)
+  assert.equal(calls.filter(c => c.startsWith('POST')).length, 11)
+  assert.deepEqual(agnesKeysUsed, ['Bearer ' + keys[2], 'Bearer ' + keys[3], 'Bearer ' + keys[2], 'Bearer ' + keys[3]])
   assert.deepEqual(faults, [])
   console.log('PASS Agnes Flash defaults, validation, isolated relay, reference order, progress, GET-only resume, MP4, last-only failure and missing video_id')
   console.log('PASS ' + (archive ? 'packaged archive' : 'development') + ' with isolated TLS, no billable calls')

@@ -70,6 +70,7 @@ function Request({ form, set, choose, configs, configure, frames, selectFrame, n
   const { kind, prompt, messages, seconds, ratio, size } = form
   const config = configs[kind]
   const isVideo = kind === 'video'
+  const agnesImage = kind === 'image' && config?.protocol === 'agnesImage'
   const multi = isVideo && ['ark', 'json'].includes(config?.protocol)
   const first = kind !== 'text' && form.useFirst
   const last = isVideo && form.useLast
@@ -97,7 +98,12 @@ function Request({ form, set, choose, configs, configure, frames, selectFrame, n
     {draft && <FlashFields {...{ form, set, draft, insert }} select={selectAsset}/>}
     {!draft && kind !== 'text' && <>
       <div className="ai-params">
-        {multi ? <label className="field">画幅<select aria-label="生成画幅" value={ratio} onChange={e => set({ ratio: e.target.value })}>
+        {agnesImage ? <>
+          <label className="field">图片尺寸<select aria-label="生成尺寸" value={['1K', '2K', '3K', '4K'].includes(size.toUpperCase()) ? size.toUpperCase() : '1K'}
+            onChange={e => set({ size: e.target.value })}>{['1K', '2K', '3K', '4K'].map(value => <option key={value}>{value}</option>)}</select></label>
+          <label className="field">画幅<select aria-label="生成画幅" value={RATIOS.includes(ratio) ? ratio : '1:1'}
+            onChange={e => set({ ratio: e.target.value })}>{RATIOS.map(value => <option key={value}>{value}</option>)}</select></label>
+        </> : multi ? <label className="field">画幅<select aria-label="生成画幅" value={ratio} onChange={e => set({ ratio: e.target.value })}>
           <option value="">按模型默认</option>{RATIOS.map(r => <option key={r}>{r}</option>)}
         </select></label> : <label className="field">尺寸（可选）<input aria-label="生成尺寸" placeholder={isVideo ? '如 720x1280' : '如 1024x1024'}
           value={size} list="ai-sizes" onChange={e => set({ size: e.target.value })}/>

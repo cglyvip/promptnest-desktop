@@ -3,15 +3,16 @@ import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { Readable } from 'node:stream'
 import { endpoint, providers, localService } from '../src/providers.mjs'
-import { flash, flashSpec, flashBody, mediaLink } from '../src/agnes.mjs'
+import { agnesImageModels, agnesSites, flash, flashSpec, flashBody, mediaLink } from '../src/agnes.mjs'
 import { RATIOS } from '../src/shot-schema.mjs'
 
 const MiB = 1024 * 1024
 export class ModelError extends Error {
-  constructor(message, terminal = false, taskFailed = false) {
+  constructor(message, terminal = false, taskFailed = false, statusCode) {
     super(message)
     this.terminal = terminal
     this.taskFailed = taskFailed
+    this.statusCode = statusCode
   }
 }
 function check(condition, message) {
@@ -48,8 +49,12 @@ export function profile(input, saved, vault) {
   check(!path || path.length <= 160 && /^\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)*$/i.test(path), '请填写以 / 开头的相对路径，例如 /videos。')
   const model = String(input.model ?? '').trim()
   check(validModel(model), '请填写服务商的模型 ID，不能包含空格。')
-  if (protocol === 'agnes') {
-    check(base === flash.base && model === flash.model, '请选择 Agnes Flash 官方基础地址与模型。')
+  const agnes = protocol === 'agnes' || protocol === 'agnesImage'
+  if (agnes) {
+    const site = Object.keys(agnesSites).find(name => agnesSites[name].base === base)
+    check(site && (!input.site || input.site === site), '请选择与 Agnes 站点匹配的官方基础地址。')
+    if (protocol === 'agnes') check(model === flash.model, '请选择 Agnes Flash 官方模型。')
+    else check(agnesImageModels.includes(model), '请选择 Agnes 官方图片模型。')
   } else if (kind === 'video') {
     check(model !== flash.model || base !== flash.base, '请为该模型选择 Agnes Video 2.5 Flash 协议。')
   }
@@ -58,14 +63,19 @@ export function profile(input, saved, vault) {
   if (input.anonymous) {
     check(localService(base), '仅允许本机服务免密。')
   } else if (key) {
-    check(/^[!-~]{1,4096}$/.test(key), '请填写 API 密钥本身，不含 Bearer 前缀或空格。')
-    check(vault.isEncryptionAvailable(), '系统凭据保护不可用，未保存密钥。')
-    encrypted = vault.encryptString(key).toString('base64')
+    encrypted = encryptKey(key, vault)
   } else {
     check(saved?.encrypted && saved.base === base, '首次配置或更换基础地址后请填写 API 密钥。')
     encrypted = saved.encrypted
   }
-  return { kind, protocol, base, path, model, encrypted }
+  return { kind, protocol, base, path, model, encrypted, ...(input.site ? { site: input.site } : {}) }
+}
+
+export function encryptKey(value, vault) {
+  const key = String(value ?? '').trim()
+  check(/^[!-~]{1,4096}$/.test(key), '请填写 API 密钥本身，不含 Bearer 前缀或空格。')
+  check(vault.isEncryptionAvailable(), '系统凭据保护不可用，未保存密钥。')
+  return vault.encryptString(key).toString('base64')
 }
 export function prepare(config, input) {
   const { kind, protocol } = config
@@ -87,16 +97,18 @@ export function prepare(config, input) {
       Buffer.from(frame.subarray(0, 8)).toString('hex') === '89504e470d0a1a0a', '每张参考帧须为 16 MB 以内的 PNG。')
   }
   check(!last || first && ['ark', 'json'].includes(protocol), '此协议不支持尾帧，或尚未选择首帧。')
-  const size = (kind === 'image' || protocol === 'videos') ? input.size?.trim().toLowerCase() || '' : ''
-  check(!size || /^\d{2,5}x\d{2,5}$/.test(size) && size.split('x').every(v => v >= 64 && v <= 8192), '请填写有效尺寸，例如 1024x1024。')
+  const size = protocol === 'agnesImage' ? input.size?.trim().toUpperCase() || '1K' :
+    (kind === 'image' || protocol === 'videos') ? input.size?.trim().toLowerCase() || '' : ''
+  if (protocol === 'agnesImage') check(['1K', '2K', '3K', '4K'].includes(size), 'Agnes 图片尺寸请选择 1K、2K、3K 或 4K。')
+  else check(!size || /^\d{2,5}x\d{2,5}$/.test(size) && size.split('x').every(v => v >= 64 && v <= 8192), '请填写有效尺寸，例如 1024x1024。')
   const hasDuration = kind === 'video' && input.seconds != null && input.seconds !== ''
   const seconds = hasDuration ? Number(input.seconds) : 0
   check(!hasDuration || Number.isInteger(seconds) && seconds >= 1 && seconds <= 120, '视频时长请填 1 至 120 的整数秒，或留空。')
-  const ratio = ['ark', 'json'].includes(protocol) ? input.ratio || '' : ''
+  const ratio = protocol === 'agnesImage' ? input.ratio || '1:1' : ['ark', 'json'].includes(protocol) ? input.ratio || '' : ''
   check(!ratio || RATIOS.includes(ratio), '画幅不在支持范围内。')
   return { prompt: messages ? '' : prompt, messages, size, seconds, ratio, first: !!first, last: !!last }
 }
-function build(config, spec, frames) {
+export function build(config, spec, frames) {
   const { protocol, model } = config
   const { prompt, messages, size, seconds, ratio } = spec
   const data = { model, prompt }
@@ -107,6 +119,12 @@ function build(config, spec, frames) {
   if (protocol === 'agnes') return flashBody(spec, frames)
   if (size) data.size = size
   const uri = bytes => 'data:image/png;base64,' + Buffer.from(bytes).toString('base64')
+  if (protocol === 'agnesImage') {
+    data.ratio = ratio
+    data.return_base64 = true
+    if (frames.first) data.extra_body = { image: [uri(frames.first)], response_format: 'b64_json' }
+    return data
+  }
   if (protocol === 'ark' || protocol === 'json') {
     if (seconds) data.duration = seconds
     if (ratio) data.ratio = ratio
@@ -123,9 +141,9 @@ function build(config, spec, frames) {
     return data
   }
 
-  if (protocol === 'images') data.n = 1
+  if (protocol === 'images' || protocol === 'agnesImage') data.n = 1
   if (seconds) data.seconds = String(seconds)
-  if (!frames.first && protocol === 'images') return data
+  if (!frames.first && ['images', 'agnesImage'].includes(protocol)) return data
   const body = new FormData()
   for (const [key, value] of Object.entries(data)) body.append(key, String(value))
   if (frames.first) body.append(protocol === 'videos' ? 'input_reference' : 'image', new Blob([frames.first], { type: 'image/png' }), 'frame.png')
@@ -143,7 +161,7 @@ async function accept(response, download = false) {
   await response.body?.cancel()
   const code = response.status
   throw new ModelError((download ? '下载失败' : '接口请求失败') + '（HTTP ' + code + '）。' +
-    (download ? '结果链接可能已过期。' : messages[code] || '请检查服务商状态。'), code >= 400 && code < 500 && code !== 408 && code !== 429)
+    (download ? '结果链接可能已过期。' : messages[code] || '请检查服务商状态。'), code >= 400 && code < 500 && code !== 408, false, code)
 }
 async function read(response, max) {
   const error = '服务返回的内容超过 ' + max / MiB + ' MB。'

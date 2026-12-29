@@ -29,10 +29,10 @@ export function generation(filename, vault, notify, { interval, maxPoll, downloa
   function checkKind(kind) {
     if (!Object.hasOwn(kinds, kind)) throw new Error('未知的接口类型。')
   }
-  function saved(kind) {
+  function saved(kind, credentialId) {
     checkKind(kind)
     const row = db.prepare('SELECT value FROM profiles WHERE kind=?').get(kind)
-    return row && credentials.resolve(JSON.parse(row.value))
+    return row && credentials.resolve(JSON.parse(row.value), credentialId)
   }
   function configList() {
     return Object.fromEntries(db.prepare('SELECT * FROM profiles').all()
@@ -77,17 +77,35 @@ export function generation(filename, vault, notify, { interval, maxPoll, downloa
     const controller = new AbortController()
     active.set(job.id, controller)
     const signal = controller.signal
+    let activeConfig = config
+    async function run(spec, frames) {
+      let attempts = 0
+      while (true) {
+        const api = client(activeConfig, vault, signal, download)
+        try {
+          return await api.run(spec, frames, job.remote, (remote, taskId) =>
+            update(job, { remote, ...(taskId ? { taskId } : {}), state: 'running' }), job.taskId)
+        } catch (error) {
+          const ids = activeConfig.credentialIds || []
+          const rejectedKey = [401, 429].includes(error.statusCode)
+          if (!rejectedKey || job.remote || !['agnes', 'agnesImage'].includes(activeConfig.protocol) || attempts + 1 >= ids.length) {
+            throw error
+          }
+          activeConfig = credentials.request(activeConfig)
+          attempts++
+          update(job, { ...binding(activeConfig), state: 'sending', error: '当前 key 被拒绝或限流，正在轮换到下一个已选 key。' })
+        }
+      }
+    }
     async function work() {
       try {
-        const api = client(config, vault, signal, download)
         if (job.state === 'uploading') {
           frames = await publishFiles(frames, relay, relayRevision, signal)
           signal.throwIfAborted()
           update(job, { state: 'sending' })
         }
         for (let i = 0; i < limit; i++) {
-          const result = await api.run(spec, frames, job.remote, (remote, taskId) =>
-            update(job, { remote, ...(taskId ? { taskId } : {}), state: 'running' }), job.taskId)
+          const result = await run(spec, frames)
           frames = null
           if (closed) return
           if (!result.pending) {
@@ -152,8 +170,9 @@ export function generation(filename, vault, notify, { interval, maxPoll, downloa
     },
     submit(input) {
       ensureIdle()
-      const config = saved(input.kind)
-      if (!config || input.revision !== config.revision) throw new Error('接口配置已变化，请重新打开并确认。')
+      const current = saved(input.kind)
+      if (!current || input.revision !== current.revision) throw new Error('接口配置已变化，请重新打开并确认。')
+      const config = credentials.request(current)
       const spec = prepare(config, input)
       const { kind, model, base, protocol, path } = config
       if (spec.localCount && !input.relayRevision) throw new Error('请先确认中转本机素材。')
@@ -174,7 +193,7 @@ export function generation(filename, vault, notify, { interval, maxPoll, downloa
     resume(id, revision) {
       ensureIdle()
       const { request, text, ...job } = detail(id)
-      const config = saved(job.kind)
+      const config = saved(job.kind, job.credentialId)
       if (!job.remote || job.state !== 'paused') throw new Error('当前记录没有可继续查询的任务。')
       if (!config || config.revision !== revision || ['base', 'model', 'protocol', 'path'].some(key => config[key] !== job[key])) {
         throw new Error('请先在接口设置中恢复该任务的地址、协议和模型。')
