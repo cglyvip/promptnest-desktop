@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog, clipboard, safeStorage, session } = require('electron')
+const { app, BrowserWindow, Menu, ipcMain, dialog, clipboard, safeStorage, session, Tray, globalShortcut, nativeImage } = require('electron')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { writeFile, rename, unlink } = require('node:fs/promises')
@@ -15,6 +15,44 @@ let sync
 let models
 let assets
 let selectedFolder
+let tray
+let quickEntries = []
+let quickShortcut = ''
+let quickShortcutError = ''
+
+// Rebuild the tray menu from the current quick-call entries. Entries are
+// rendered from saved templates and default values only; nothing here can
+// reach a model service.
+function refreshQuickTray() {
+  if (!tray) return
+  const items = quickEntries.length
+    ? quickEntries.map(entry => ({
+        label: entry.title.length > 40 ? entry.title.slice(0, 40) + '…' : entry.title,
+        click: () => { clipboard.writeText(entry.text); notifyQuick('已复制：' + entry.title) },
+      }))
+    : [{ label: '还没有快速调用提示词', enabled: false }]
+  tray.setContextMenu(Menu.buildFromTemplate([
+    ...items,
+    { type: 'separator' },
+    { label: '打开 PromptNest', click: () => { if (win && !win.isDestroyed()) { win.show(); win.focus() } } },
+    { label: '退出', click: () => app.quit() },
+  ]))
+}
+
+function notifyQuick(message) {
+  if (win && !win.isDestroyed()) win.webContents.send('quick:copied', message)
+}
+
+function installQuickTray() {
+  if (tray || !app.isPackaged && process.env.PROMPTNEST_TEST_PIPE) return
+  try {
+    const icon = nativeImage.createFromPath(path.join(__dirname, 'icon.ico'))
+    tray = new Tray(icon)
+    tray.setToolTip('PromptNest 快速调用')
+    tray.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus() } })
+    refreshQuickTray()
+  } catch { tray = null }
+}
 
 async function launch() {
   const { openLocal } = await import('./storage.mjs')
@@ -35,6 +73,7 @@ async function launch() {
       value.documents.every((doc, index) => doc === lastView.documents[index])
     win.webContents.send('library:snapshot', unchanged ? { status: value.status } : value)
     lastView = value
+    refreshQuickCall().catch(() => {})
   }
   sync = synchronizer(store, safeStorage, publish)
 
@@ -47,6 +86,42 @@ async function launch() {
     })
   }
   handle('library:read', snapshot)
+  async function refreshQuickCall() {
+    const { quickCallEntries } = await import('../src/quick-call.mjs')
+    quickEntries = quickCallEntries(store.state)
+    refreshQuickTray()
+    return quickEntries
+  }
+  handle('quick:list', refreshQuickCall)
+  handle('quick:copy', async id => {
+    const list = await refreshQuickCall()
+    const entry = list.find(item => item.id === id)
+    if (!entry) throw new Error('这条提示词已不在快速调用中。')
+    clipboard.writeText(entry.text)
+    const { change: applyChange } = await import('../src/actions.mjs')
+    const { state } = applyChange(store.state, { action: 'use', id })
+    store.commit(state)
+    publish()
+    return entry.title
+  })
+  handle('quick:settings', settings => {
+    if (settings.shortcut !== undefined) {
+      const next = typeof settings.shortcut === 'string' ? settings.shortcut.trim() : ''
+      if (next && !/^[A-Za-z0-9+]+$/.test(next)) throw new Error('快捷键格式无效，例如 CommandOrControl+Shift+F9。')
+      if (quickShortcut) globalShortcut.unregister(quickShortcut)
+      quickShortcut = ''
+      quickShortcutError = ''
+      if (next) {
+        try {
+          const ok = globalShortcut.register(next, () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('quick:focus') } })
+          if (ok) quickShortcut = next
+          else quickShortcutError = '这个快捷键已被其他程序占用。'
+        } catch { quickShortcutError = '快捷键格式无效，例如 CommandOrControl+Shift+F9。' }
+      }
+      return { shortcut: quickShortcut, error: quickShortcutError }
+    }
+    return { shortcut: quickShortcut, error: quickShortcutError }
+  })
   // Open the local generation store lazily so a damaged file cannot block
   // access to prompts or backups. No raw HTTP or filesystem IPC surface.
   function localModels() {
@@ -188,6 +263,8 @@ async function launch() {
   win.once('ready-to-show', () => win.show())
   await win.loadFile(html)
   sync.schedule(250)
+  installQuickTray()
+  await refreshQuickCall().catch(() => {})
 }
 
 if (!app.requestSingleInstanceLock()) app.quit()
@@ -199,6 +276,8 @@ else {
   })
   app.on('window-all-closed', () => app.quit())
   app.on('will-quit', () => {
+    globalShortcut.unregisterAll()
+    tray?.destroy()
     assets?.close()
     models?.close()
     sync?.close()

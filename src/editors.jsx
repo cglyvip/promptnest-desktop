@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { Plus, Minus, Check, X, CircleAlert } from 'lucide-react'
 import { blankContent, fieldName, promptContent, getType, newId, ROLES, savePrompt, saveType, variablesIn, VALID_TONES } from './domain.mjs'
+import { VARIABLE_KINDS, VARIABLE_KIND_LABELS, choiceOptions, normalizeDefinitions, rawOptions, variableProblems } from './variable-rules.mjs'
 import { api, errorText } from './bridge.mjs'
 import { IconButton, Modal, FormFooter } from './ui.jsx'
 import { canRefine } from './shot.mjs'
@@ -92,12 +93,74 @@ function ChatEditor({ messages, set }) {
   </div>
 }
 
-export function VariableFields({ names, values, set }) {
+export function VariableFields({ names, values, set, definitions, problems = {} }) {
   return <div className="two-col variable-fields">
-    {names.map(name => <label className="field" key={name}>{name}
-      <textarea aria-label={name} rows={2} maxLength={8000} placeholder={'填写' + name} value={Object.hasOwn(values, name) ? values[name] : ''}
-        onChange={event => set({ [name]: event.target.value })}/>
-    </label>)}
+    {names.map(name => {
+      const def = definitions?.[name]
+      const value = Object.hasOwn(values, name) ? values[name] : ''
+      const label = <>{name}{def?.required && <span className="required-mark">必填</span>}
+        {def && <small className="variable-kind">{VARIABLE_KIND_LABELS[def.kind]}</small>}</>
+      if (def?.kind === 'choice') return <label className="field" key={name}>{label}
+        <select aria-label={name} value={value} onChange={event => set({ [name]: event.target.value })}>
+          <option value="">请选择{name}</option>
+          {choiceOptions(def).map(option => <option key={option} value={option}>{option}</option>)}
+        </select>
+        {problems[name] && <small className="warn">{problems[name]}</small>}
+      </label>
+      return <label className="field" key={name}>{label}
+        <textarea aria-label={name} rows={2} maxLength={8000} placeholder={'填写' + name} value={value}
+          inputMode={def?.kind === 'number' ? 'decimal' : undefined}
+          onChange={event => set({ [name]: event.target.value })}/>
+        {problems[name] && <small className="warn">{problems[name]}</small>}
+      </label>
+    })}
+  </div>
+}
+
+function DefinitionRow({ name, def, change, remove }) {
+  const options = rawOptions(def)
+  const kind = def?.kind ?? 'text'
+  return <div className="variable-def" data-variable={name}>
+    <div className="variable-def-head"><strong>{name}</strong>
+      <div className="segmented" role="group" aria-label={name + ' 的变量类型'}>
+        {VARIABLE_KINDS.map(key => <button type="button" key={key} aria-pressed={kind === key} className={kind === key ? 'active' : ''}
+          onClick={() => {
+            if (key === kind) return
+            change({ kind: key, ...(key === 'choice' ? { options: options.length ? options : [''], default: undefined } : { options: undefined }), ...(key === 'number' && def?.default !== undefined && Number.isNaN(Number(def.default)) ? { default: '' } : {}) })
+          }}>{VARIABLE_KIND_LABELS[key]}</button>)}
+      </div>
+      <button type="button" className="link" onClick={remove}>不使用规则</button>
+    </div>
+    <div className="variable-def-body">
+      <label className="check"><input type="checkbox" checked={Boolean(def?.required)} onChange={event => change({ required: event.target.checked })}/>必填</label>
+      {kind === 'choice' ? <div className="variable-options">
+        <span className="muted">选项</span>
+        {options.map((option, index) => <div className="variable-option" key={index}>
+          <input aria-label={name + ' 选项 ' + (index + 1)} value={option} maxLength={80} onChange={event => {
+            const next = [...options]; next[index] = event.target.value; change({ options: next })
+          }}/>
+          <IconButton label={'移除' + name + ' 选项 ' + (index + 1)} onClick={() => change({ options: options.filter((_, i) => i !== index) })}><X size={14}/></IconButton>
+        </div>)}
+        <button type="button" className="btn small" disabled={options.length >= 20} onClick={() => change({ options: [...options, ''] })}><Plus size={14}/>添加选项</button>
+        <label className="field">默认选项<select aria-label={name + ' 默认值'} value={def?.default ?? ''} onChange={event => change({ default: event.target.value || undefined })}>
+          <option value="">不设置</option>{options.filter(Boolean).map(option => <option key={option} value={option}>{option}</option>)}
+        </select></label>
+      </div> : <label className="field">{kind === 'number' ? '默认数字' : '默认值'}
+        <input aria-label={name + ' 默认值'} value={def?.default ?? ''} maxLength={kind === 'number' ? 32 : 8000}
+          placeholder={kind === 'number' ? '例如 3' : '可留空'} onChange={event => change({ default: event.target.value || undefined })}/>
+      </label>}
+    </div>
+    {variableProblems(name, def ?? { kind }).map(problem => <small className="warn" key={problem}>{problem}</small>)}
+  </div>
+}
+
+function VariableDefinitions({ names, definitions, set }) {
+  if (!names.length) return null
+  return <div className="variable-definitions">
+    <div className="group-head"><h3>变量规则</h3><small className="muted">可选 · {names.length} 个变量</small></div>
+    <p className="hint">为变量设置文字、数字或选项类型，并标记必填。没有规则的变量按普通文字处理。</p>
+    {names.map(name => <DefinitionRow key={name} name={name} def={definitions?.[name]} remove={() => set({ ...definitions, [name]: undefined })}
+      change={next => set({ ...definitions, [name]: { ...(definitions?.[name] ?? { kind: 'text' }), ...next } })}/>)}
   </div>
 }
 
@@ -118,6 +181,11 @@ export function PromptEditor({ previous, initial, types, typeId, folder, tag, fo
     if (draft.format === 'plain' && !draft.content.trim()) throw new Error('请填写提示词正文。')
     if (variables.length > 64) throw new Error('每条提示词最多可以使用 64 个变量。')
     const values = Object.entries(draft.variables).filter(([key, value]) => variables.includes(key) && value !== '')
+    const definitions = normalizeDefinitions(draft.variableDefs, variables)
+    for (const [name, def] of Object.entries(definitions ?? {})) {
+      const problems = variableProblems(name, def)
+      if (problems.length) throw new Error('变量「' + name + '」的规则有误：' + problems[0])
+    }
     const selectedTags = [...new Set(tags.split(/[，,、\n]/).map(tag => tag.trim().replace(/^#/, '')).filter(Boolean))]
     if (selectedTags.length > 32 || selectedTags.some(tag => tag.length > 48)) throw new Error('最多填写 32 个标签，每个标签限 48 字。')
     const fields = Object.fromEntries(Object.entries(draft.fields).filter(([, value]) => value.trim()))
@@ -126,7 +194,7 @@ export function PromptEditor({ previous, initial, types, typeId, folder, tag, fo
     return savePrompt(previous, {
       ...draft, title: draft.title.trim(), folder: draft.folder.trim(), model: draft.model.trim(),
       description: draft.description.trim(), tags: selectedTags, variables: Object.fromEntries(values),
-      fields, fieldLabels, studio: preserveShot ? draft.studio : undefined,
+      fields, fieldLabels, variableDefs: definitions, studio: preserveShot ? draft.studio : undefined,
       messages: draft.format === 'chat' ? draft.messages : [{ role: 'user', content: '' }],
       content: draft.format === 'plain' ? draft.content : '',
     })
@@ -180,5 +248,6 @@ export function PromptEditor({ previous, initial, types, typeId, folder, tag, fo
     {variables.length > 0 && <>
       <h3>变量默认值</h3><VariableFields names={variables} values={draft.variables} set={values => patch({ variables: { ...draft.variables, ...values } })}/>
     </>}
+    <VariableDefinitions names={variables} definitions={draft.variableDefs} set={variableDefs => patch({ variableDefs })}/>
   </Modal>
 }

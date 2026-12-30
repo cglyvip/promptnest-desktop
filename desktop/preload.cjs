@@ -54,4 +54,14 @@ contextBridge.exposeInMainWorld('nest', {
     importPack: () => ipcRenderer.invoke('assets:import'),
     presets: () => ipcRenderer.invoke('assets:presetList'),
   },
+  quick: {
+    list: () => ipcRenderer.invoke('quick:list'),
+    copy: id => ipcRenderer.invoke('quick:copy', id),
+    settings: settings => ipcRenderer.invoke('quick:settings', settings),
+    onCopied(callback) {
+      const listener = (_event, message) => callback(message)
+      ipcRenderer.on('quick:copied', listener)
+      return () => ipcRenderer.removeListener('quick:copied', listener)
+    },
+  },
 })

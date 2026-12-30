@@ -1,11 +1,14 @@
 import React, { useState } from 'react'
 import {
   Pencil, Copy, Trash2, Ellipsis, History, Braces, ClipboardCopy, Folder, RotateCcw, Check,
-  ChevronDown, Layers, Clapperboard, Sparkles, Files, CircleAlert, ArchiveRestore,
+  ChevronDown, Layers, Clapperboard, Sparkles, Files, CircleAlert, ArchiveRestore, BookmarkPlus,
+  ArrowLeftRight,
 } from 'lucide-react'
-import { variablesIn, fieldName, promptOutput, promptContent, interpolate, savePrompt, ROLES, getType } from './domain.mjs'
+import { variablesIn, fieldName, promptOutput, promptSections, promptContent, interpolate, savePrompt, ROLES, getType, newId } from './domain.mjs'
 import { Favorite, IconButton, Highlight, TypeIcon, formatDate, Notice } from './ui.jsx'
 import { VariableFields } from './editors.jsx'
+import { invalidValues, unfilledRequired, valueProblem } from './variable-rules.mjs'
+import { lineDiff, versionText } from './version-diff.mjs'
 import { api, errorText } from './bridge.mjs'
 import { canRefine, CAMERA_NAMES, STAGES } from './shot.mjs'
 import { shotTextFields } from './shot-schema.mjs'
@@ -54,6 +57,7 @@ function Template({ prompt, types, copy }) {
 
 function Versions({ prompt, types, save, notify }) {
   const [selected, setSelected] = useState('')
+  const [diffing, setDiffing] = useState('')
   const [linking, setLinking] = useState(null)
   const [assets, setAssets] = useState([])
   const [linkError, setLinkError] = useState('')
@@ -88,7 +92,9 @@ function Versions({ prompt, types, save, notify }) {
         {Object.entries(item.content.variables).map(([key, value]) => <div key={key}>{key}　{value}</div>)}
         <div className="buttons">
           <button className="btn" onClick={() => save(item.content, '已恢复历史版本')}><RotateCcw size={15}/>恢复此版本</button>
+          <button className="btn" onClick={() => setDiffing(diffing === item.id ? '' : item.id)} aria-pressed={diffing === item.id}><ArrowLeftRight size={15}/>与当前对比</button>
           {api.assets && <button className="btn" onClick={() => beginLink(item)}><Files size={15}/>关联到素材</button>}</div>
+        {diffing === item.id && <VersionDiff current={prompt} version={item.content} types={types}/>}
       </div>}
     </article>
   })}
@@ -97,6 +103,63 @@ function Versions({ prompt, types, save, notify }) {
       <div className="asset-linker-list">{assets.map(asset => <button key={asset.id} className="btn small" onClick={() => link(asset)}>
         {asset.name}</button>)}</div>
       <Notice error={linkError}/><button className="link" onClick={() => setLinking(null)}>取消关联</button></div>}
+  </div>
+}
+
+function VersionDiff({ current, version, types }) {
+  const diff = lineDiff(versionText(version), versionText(current))
+  const keys = new Set([...Object.keys(version.fields ?? {}), ...Object.keys(current.fields ?? {})])
+  const fields = [...keys]
+    .filter(key => (version.fields?.[key] ?? '') !== (current.fields?.[key] ?? ''))
+    .map(key => ({ key, label: fieldName(current, key, types), before: version.fields?.[key] ?? '', after: current.fields?.[key] ?? '' }))
+  if (!diff.changed && !fields.length) return <p className="hint">这个版本与当前内容相同。</p>
+  return <div className="version-diff">
+    <div className="group-head"><strong>与当前内容对比</strong>
+      <small className="muted">＋ {diff.added} 行　－ {diff.removed} 行</small></div>
+    <div className="diff-lines">{diff.lines.map((line, index) => <div className={'diff-line ' + line.type} key={index}>
+      <span className="diff-mark" aria-hidden="true">{line.type === 'added' ? '+' : line.type === 'removed' ? '−' : ' '}</span>
+      <span>{line.text || ' '}</span></div>)}</div>
+    {fields.map(entry => <div className="diff-field" key={entry.key}>
+      <strong>{entry.label}</strong>
+      <div className="diff-line removed"><span className="diff-mark">−</span><span>{entry.before || '（空）'}</span></div>
+      <div className="diff-line added"><span className="diff-mark">＋</span><span>{entry.after || '（空）'}</span></div>
+    </div>)}
+  </div>
+}
+
+function VariableSets({ prompt, values, names, setInput, save, notify }) {
+  const sets = prompt.variableSets ?? []
+  const [naming, setNaming] = useState('')
+  const [error, setError] = useState('')
+  const active = Object.fromEntries(names.map(name => [name, values[name] ?? '']).filter(([, value]) => value !== ''))
+  async function store() {
+    const name = naming.trim()
+    if (!name) return setError('请为这组变量值取个名字。')
+    if (name.length > 48) return setError('组合名称最多 48 字。')
+    try {
+      const next = [...sets.filter(item => item.name !== name), { id: newId(), name, values: active }]
+      if (next.length > 12) next.shift()
+      await save({ ...promptContent(prompt), variableSets: next }, '已保存变量组合')
+      setNaming(''); setError('')
+    } catch (cause) { setError(errorText(cause)) }
+  }
+  async function remove(item) {
+    try { await save({ ...promptContent(prompt), variableSets: sets.filter(entry => entry.id !== item.id) }, '已删除变量组合') }
+    catch (cause) { setError(errorText(cause)) }
+  }
+  if (!names.length) return null
+  return <div className="variable-sets">
+    <div className="group-head"><h3>常用组合</h3><small className="muted">保存当前这组取值，下次一点套用</small></div>
+    {sets.length > 0 && <div className="variable-set-list">{sets.map(item => <span className="variable-set" key={item.id}>
+      <button type="button" onClick={() => { setInput(item.values); notify('已套用组合：' + item.name) }} title={'套用 ' + item.name}>{item.name}</button>
+      <IconButton label={'删除组合 ' + item.name} onClick={() => remove(item)}><Trash2 size={13}/></IconButton>
+    </span>)}</div>}
+    <div className="variable-set-new">
+      <input aria-label="组合名称" value={naming} maxLength={48} placeholder="给当前这组值命名，例如「橘猫 · 写实」" onChange={event => { setNaming(event.target.value); setError('') }}
+        onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); store() } }}/>
+      <button type="button" className="btn small" onClick={store}><BookmarkPlus size={14}/>保存组合</button>
+    </div>
+    {error && <small className="warn">{error}</small>}
   </div>
 }
 
@@ -112,7 +175,11 @@ export function Detail({ prompt, types, usage, edit, duplicate, toggle, mutate, 
   const values = { ...prompt.variables, ...input }
   const activeValues = Object.fromEntries(Object.entries(values).filter(([key]) => names.includes(key)))
   const missing = variablesIn(prompt, false).filter(key => !Object.hasOwn(values, key) || !values[key].trim())
+  const requiredMissing = unfilledRequired(prompt, values, names)
+  const invalid = invalidValues(prompt, values, names)
+  const problems = Object.fromEntries(names.map(name => [name, valueProblem(name, prompt.variableDefs?.[name], values[name] ?? '')]))
   const result = promptOutput(prompt, type, values, includeFields)
+  const sections = promptSections(prompt, type, values)
   function runModel() {
     const kind = media ? prompt.typeId : 'text'
     const messages = kind === 'text' && prompt.format === 'chat' ?
@@ -138,6 +205,16 @@ export function Detail({ prompt, types, usage, edit, duplicate, toggle, mutate, 
     } catch (error) { notify('已复制，使用记录保存失败。' + errorText(error), true) }
   }
   function copyResult() {
+    if (requiredMissing.length) {
+      if (tab !== 'fill') setTab('fill')
+      notify('还有 ' + requiredMissing.length + ' 个必填变量未填写：' + requiredMissing.join('、'), true)
+      return
+    }
+    if (invalid.length) {
+      if (tab !== 'fill') setTab('fill')
+      notify(invalid[0], true)
+      return
+    }
     if (missing.length && tab !== 'fill') {
       setTab('fill')
       notify('还有 ' + missing.length + ' 个变量待填写，可保留占位符复制。')
@@ -151,6 +228,16 @@ export function Detail({ prompt, types, usage, edit, duplicate, toggle, mutate, 
       const response = await api.change({ action: 'put', doc, previous: prompt, allowCopy: true })
       setInput({})
       setTab('template')
+      select(response.id)
+      notify(response.stale ? '原记录已更新，已将修改保存为冲突副本。' : message)
+    } catch (error) { notify(errorText(error), true) }
+  }
+  // Metadata-only saves (saved value combinations) must not discard the
+  // values the user is currently filling in.
+  async function saveMeta(content, message) {
+    try {
+      const doc = savePrompt(prompt, content)
+      const response = await api.change({ action: 'put', doc, previous: prompt, allowCopy: true })
       select(response.id)
       notify(response.stale ? '原记录已更新，已将修改保存为冲突副本。' : message)
     } catch (error) { notify(errorText(error), true) }
@@ -170,6 +257,8 @@ export function Detail({ prompt, types, usage, edit, duplicate, toggle, mutate, 
             <IconButton label="更多操作" onClick={() => setMore(!more)} aria-expanded={more}><Ellipsis size={20}/></IconButton>
             {more && <div className="popover">
               <button onClick={() => { setMore(false); duplicate(prompt) }}><Files size={16}/>创建副本</button>
+              <button onClick={() => { setMore(false); mutate(prompt, { quick: !prompt.quick }, prompt.quick ? '已从快速调用移除' : '已加入快速调用') }}>
+                <BookmarkPlus size={16}/>{prompt.quick ? '移出快速调用' : '加入快速调用'}</button>
               <button className="warn" onClick={() => { setMore(false); mutate(prompt, { deletedAt: new Date().toISOString() }, '已移入回收站') }}><Trash2 size={16}/>移入回收站</button>
             </div>}
           </div>
@@ -198,13 +287,29 @@ export function Detail({ prompt, types, usage, edit, duplicate, toggle, mutate, 
             {canRefine(prompt) && <p className="hint">填入变量后点「精修」会生成独立草稿，原模板保持不变。</p>}
             <div className="group-head"><h3>变量值</h3>
               <button className="link" onClick={() => setInput({})}><RotateCcw size={14}/>重置</button></div>
-            <VariableFields names={names} values={values} set={next => setInput({ ...input, ...next })}/>
+            <VariableFields names={names} values={values} definitions={prompt.variableDefs} problems={problems} set={next => setInput({ ...input, ...next })}/>
+            <VariableSets prompt={prompt} values={values} names={names} setInput={setInput} save={saveMeta} notify={notify}/>
             <div className="buttons end"><button className="link" onClick={() => save({ ...promptContent(prompt), variables: activeValues }, '已保存变量默认值')}><Check size={15}/>保存为默认值</button></div>
           </> : <p className="hint">在编辑时使用 {'{{变量名}}'}，就可以在这里填入不同的值。</p>}
           <div className="group-head"><h3 className="inline"><Sparkles size={15}/>实时预览</h3>
             {hasFields && <label className="check"><input type="checkbox" checked={includeFields} onChange={e => setIncludeFields(e.target.checked)}/>包含专用字段</label>}
           </div>
           <div className="prompt-block preview"><Highlight text={result}/></div>
+          <details className="sections">
+            <summary><strong>分段核对</strong><ChevronDown size={15}/></summary>
+            <p className="hint">分别核对正向提示词、负向提示词和模型参数后再粘贴到生成工具。</p>
+            <div className="section-row"><div className="group-head"><h3>正向提示词</h3>
+              <button className="link" onClick={() => copy(sections.positive, '已复制正向提示词')}><Copy size={14}/>复制正向</button></div>
+              <div className="prompt-block"><Highlight text={sections.positive}/></div></div>
+            <div className="section-row"><div className="group-head"><h3>负向提示词</h3>
+              {sections.negative ? <button className="link" onClick={() => copy(sections.negative, '已复制负向提示词')}><Copy size={14}/>复制负向</button>
+                : <small className="muted">未填写</small>}</div>
+              <div className="prompt-block">{sections.negative || '未填写负向提示词。'}</div></div>
+            <div className="section-row"><div className="group-head"><h3>模型参数</h3>
+              {sections.parameters.length > 0 && <button className="link" onClick={() => copy(sections.parameters.map(entry => entry.label + '：' + entry.text).join('\n'), '已复制模型参数')}><Copy size={14}/>复制参数</button>}</div>
+              {sections.parameters.length > 0 ? <div className="specs">{sections.parameters.map(entry => <div className="spec" key={entry.id}>
+                <span>{entry.label}</span><div><Highlight text={entry.text}/></div></div>)}</div> : <small className="muted">没有单独的模型参数。</small>}</div>
+          </details>
         </>}
         {!prompt.deletedAt && tab === 'versions' && <Versions prompt={prompt} types={types} save={save} notify={notify}/>}
       </div>

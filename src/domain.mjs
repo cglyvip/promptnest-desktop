@@ -1,4 +1,5 @@
 import { isShotSnapshot, shotTextFields } from './shot-schema.mjs'
+import { definitionsValid, validCombinations } from './variable-rules.mjs'
 
 export const SCHEMA_VERSION = 1
 export const MAX_DOCUMENT_BYTES = 256 * 1024
@@ -41,6 +42,8 @@ export function isContent(p) {
     && (p.fieldLabels === undefined || (validStringMap(p.fieldLabels, 80, 48, 24) && Object.keys(p.fieldLabels).every(isId)))
     && (p.studio === undefined || (p.format === 'plain' && isShotSnapshot(p.studio, p.typeId)))
     && validStringMap(p.variables, 64, 8000, 64)
+    && (p.variableDefs === undefined || definitionsValid(p.variableDefs))
+    && validCombinations(p.variableSets)
 }
 
 export function isDocument(doc) {
@@ -53,6 +56,7 @@ export function isDocument(doc) {
       && byteSize(doc) <= MAX_DOCUMENT_BYTES
   }
   return doc.kind === 'prompt' && isContent(doc) && typeof doc.favorite === 'boolean'
+    && (doc.quick === undefined || typeof doc.quick === 'boolean')
     && Array.isArray(doc.history) && doc.history.length <= 30
     && doc.history.every(version => record(version) && isId(version.id) && date(version.at) && version.at && isContent(version.content))
     && byteSize(doc) <= MAX_DOCUMENT_BYTES
@@ -73,6 +77,9 @@ export function promptContent(prompt) {
     title: prompt.title, description: prompt.description, typeId: prompt.typeId, model: prompt.model,
     folder: prompt.folder, format: prompt.format, content: prompt.content, messages: prompt.messages,
     tags: prompt.tags, fields: prompt.fields, variables: prompt.variables,
+    ...(prompt.variableDefs ? { variableDefs: prompt.variableDefs } : {}),
+    ...(prompt.variableSets?.length ? { variableSets: prompt.variableSets } : {}),
+    ...(prompt.quick !== undefined ? { quick: prompt.quick } : {}),
     ...(prompt.fieldLabels ? { fieldLabels: prompt.fieldLabels } : {}),
     ...(prompt.studio ? { studio: prompt.studio } : {}),
   }
@@ -95,6 +102,12 @@ export function variablesIn(p, includeStudio = true) {
   return [...new Set(names.filter(name => name.length > 0 && name.length <= 64))]
 }
 
+// Filling a variable never interpolates the replacement text again. Number
+// and choice variables are validated by the UI before their value is copied.
+export function valueFor(prompt, name, values) {
+  return Object.hasOwn(values, name) ? values[name] : (prompt.variables?.[name] ?? '')
+}
+
 export function interpolate(text, values) {
   return text.replace(/{{\s*([^{}\n]+?)\s*}}/g, (match, key) => {
     const name = key.trim()
@@ -112,6 +125,25 @@ export function promptOutput(prompt, type, values = prompt.variables, includeFie
     return '[' + label + ']\n' + interpolate(value, values)
   })
   return [text, ...fields].filter(Boolean).join('\n\n')
+}
+
+// Separate the three things a user decides to paste: the positive prompt,
+// the negative prompt and the model parameters. Reviewing them one at a time
+// is a read-only view; nothing is sent anywhere.
+export function promptSections(prompt, type, values = prompt.variables) {
+  const positive = prompt.format === 'chat'
+    ? prompt.messages.map(message => '[' + ROLES[message.role] + ']\n' + interpolate(message.content, values)).join('\n\n')
+    : interpolate(prompt.content, values)
+  const parameters = []
+  let negative = ''
+  for (const [id, value] of Object.entries(prompt.fields)) {
+    if (!value.trim()) continue
+    const label = type.fields.find(entry => entry.id === id)?.label ?? prompt.fieldLabels?.[id] ?? id
+    const text = interpolate(value, values)
+    if (id === 'negative') negative = text
+    else parameters.push({ id, label, text })
+  }
+  return { positive, negative, parameters }
 }
 
 function sizedPrompt(doc) {
@@ -134,7 +166,7 @@ export function savePrompt(previous, input, at = now()) {
   return sizedPrompt({
     id: previous?.id ?? newId(), kind: 'prompt', createdAt: previous?.createdAt ?? at,
     updatedAt: at, deletedAt: previous?.deletedAt ?? null, conflictOf: previous?.conflictOf ?? null,
-    favorite: previous?.favorite ?? false, ...content, history,
+    favorite: previous?.favorite ?? false, ...(previous?.quick !== undefined ? { quick: previous.quick } : {}), ...content, history,
   })
 }
 
