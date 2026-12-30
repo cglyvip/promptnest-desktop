@@ -22,7 +22,7 @@
 
 ## 已运行验证与真实结果
 
-- 接手时 `git status --short --branch` 干净，`git ls-remote origin refs/heads/main` 与本地均为 `9ef9cd622a6a0935ce363a9c8b4b83e6ff07684e`（0.8.0 发布提交）。
+- 接手时 `git status --short --branch` 干净，`git ls-remote origin refs/heads/main` 与本地均为 `9ef9cd622a6a0935ce363a9c8b4b83e6ff07684e`（0.8.0 发布提交）。本轮推送 `b2f9d2d9e8633d84a5fc21d2d77af944f6c0e5e5`（0.9.0 发布）与 `ee2dba8b5c635cbe8bb1220c12e67ab80c099a02`（快捷键持久化与复测）后，本地 `HEAD` 与 `origin/main` 均为 `ee2dba8b5c635cbe8bb1220c12e67ab80c099a02`。
 - `npm run build`：通过，仅有原有 lucide-react `"use client"` 非阻断警告。
 - `npm test`：112/112 通过，0 失败、0 跳过；日志 `test-results/0.9.0-unit.log`。新增 11 项单测覆盖规则校验、数字 / 选项 / 必填、规范化、组合边界、promptSections、逐行 diff 与快速调用入口。
 - `npm run test:reuse`（开发版）：6 组 PASS；日志 `test-results/0.9.0-reuse-dev.log`。覆盖规则保存、必填拦截、数字非法拦截、选项下拉、复制文本；组合保存 / 套用；版本差异；分段复制；快速调用页面复制与快捷键设置（`CommandOrControl+Shift+F9` 在本机可注册；`CommandOrControl+Alt+P` 被占用并正确报错）；重启持久化与 960×640 无横向溢出。
