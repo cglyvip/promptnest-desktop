@@ -6,6 +6,7 @@ import { endpoint, providers, localService } from '../src/providers.mjs'
 import { agnesImageModels, agnesVideoModels, agnesSites, flash, flashSpec, flashBody, mediaLink } from '../src/agnes.mjs'
 import { RATIOS } from '../src/shot-schema.mjs'
 import { streamText, StreamTextError } from './text-stream.mjs'
+import { checkSchema, validateValue } from '../src/json-schema.mjs'
 
 const MiB = 1024 * 1024
 export class ModelError extends Error {
@@ -134,6 +135,12 @@ export function prepare(config, input) {
       textOptions.maxTokens = value
     }
     if (input.stream === true) textOptions.stream = true
+    if (input.schema != null) {
+      let schema
+      try { schema = checkSchema(input.schema) }
+      catch (error) { throw new ModelError(error.message) }
+      textOptions.schema = schema
+    }
   }
   if (protocol === 'agnes') {
     try {
@@ -197,6 +204,7 @@ function textBody(config, spec, frames) {
       body.generationConfig = { ...(spec.temperature != null ? { temperature: spec.temperature } : {}),
         ...(spec.maxTokens != null ? { maxOutputTokens: spec.maxTokens } : {}) }
     }
+    if (spec.schema) body.generationConfig = { ...body.generationConfig, responseMimeType: 'application/json', responseJsonSchema: spec.schema }
     return body
   }
   const messages = chat.map((m, i) => ({ role: m.role, content: parts(m, i) }))
@@ -205,12 +213,18 @@ function textBody(config, spec, frames) {
     const system = chat.filter(m => m.role === 'system').map(m => m.content).join('\n\n')
     if (system) body.system = system
     if (spec.temperature != null) body.temperature = spec.temperature
+    if (spec.schema) body.output_config = { format: { type: 'json_schema', schema: spec.schema } }
     if (spec.stream) body.stream = true
     return body
   }
   const body = protocol === 'responses' ? { model, input: messages, store: false } : { model, messages }
   if (spec.temperature != null) body.temperature = spec.temperature
   if (spec.maxTokens != null) body[protocol === 'responses' ? 'max_output_tokens' : 'max_completion_tokens'] = spec.maxTokens
+  if (spec.schema) {
+    if (protocol === 'responses') {
+      body.text = { format: { type: 'json_schema', name: 'response', strict: true, schema: spec.schema } }
+    } else body.response_format = { type: 'json_schema', json_schema: { name: 'response', strict: true, schema: spec.schema } }
+  }
   if (spec.stream) body.stream = true
   return body
 }
@@ -374,6 +388,22 @@ function textResult(protocol, data) {
   return text
 }
 
+// Structured text is ordinary text plus a local contract. The raw model text
+// is kept once it parses and fits the schema so records stay readable and
+// copyable; a reply that is not valid JSON, or has missing/extra/wrongly typed
+// fields, is a terminal failure and never a successful generation.
+export function checkStructured(text, schema) {
+  let value
+  try { value = JSON.parse(text) }
+  catch { throw new ModelError('模型回复不是有效的 JSON，未按结构化结果保存。', true) }
+  const errors = validateValue(schema, value)
+  if (errors.length) {
+    throw new ModelError('模型回复不符合 JSON Schema：' + errors.slice(0, 3).join(' ') +
+      (errors.length > 3 ? ' 等 ' + errors.length + ' 处。' : ''), true)
+  }
+  return text
+}
+
 export function client(config, vault, stop, download = publicAsset) {
   const { base, protocol, encrypted, kind } = config
   const headers = {}
@@ -447,6 +477,7 @@ export function client(config, vault, stop, download = publicAsset) {
           complete: protocol === 'responses' ? value => textResult('responses', value ?? {}) : undefined,
         })
         check(!key || !text.includes(key), '返回内容异常，已停止保存。')
+        if (spec.schema) checkStructured(text, spec.schema)
         if (key && held) onDelta(held)
         return text
       } catch (error) {
@@ -471,6 +502,7 @@ export function client(config, vault, stop, download = publicAsset) {
       if (kind === 'text') {
         const text = textResult(protocol, data)
         check(!key || !text.includes(key), '返回内容异常，已停止保存。')
+        if (spec.schema) checkStructured(text, spec.schema)
         return { text }
       }
       if (kind === 'image') {

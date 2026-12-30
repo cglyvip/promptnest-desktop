@@ -233,6 +233,7 @@ export function generation(filename, vault, notify, { interval, maxPoll, downloa
       const job = {
         id: randomUUID(), kind, model, base, protocol, path, ...binding(config), state: spec.localCount ? 'uploading' : 'sending',
         ...(spec.stream ? { stream: true } : {}),
+        ...(spec.schema ? { structured: true } : {}),
         title: String(input.title || '自由创作').slice(0, 150), at: Date.now(),
         source: String(input.source || '').slice(0, 200),
       }

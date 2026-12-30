@@ -14,6 +14,7 @@ import { icons, KindTabs, ModelSettings } from './ModelSettings.jsx'
 import { flash } from './agnes.mjs'
 import { flashDraft, flashSubmission, FlashFields, FlashBill, RelayConfirm } from './Agnes.jsx'
 import { TextEditor, VisionAttachments, visionImage } from './Vision.jsx'
+import { EXAMPLE_SCHEMA, parseSchemaText } from './json-schema.mjs'
 import './generation.css'
 
 const states = { uploading: '中转中', sending: '提交中', running: '生成中', paused: '已暂停', unknown: '结果待核实', done: '已完成', failed: '未成功' }
@@ -31,7 +32,7 @@ const params = spec => [flash.modes[spec.mode], spec.imageCount && spec.imageCou
   spec.audioCount && spec.audioCount + ' 段音频', spec.localCount && spec.localCount + ' 个中转文件',
   spec.attachments?.length && spec.attachments.length + ' 张理解图片',
   spec.temperature != null && '温度 ' + spec.temperature, spec.maxTokens && '最多 ' + spec.maxTokens + ' tokens',
-  spec.stream && '逐段显示',
+  spec.stream && '逐段显示', spec.schema && '结构化 JSON',
   spec.seed != null && '种子 ' + spec.seed, spec.size, spec.ratio, spec.seconds && spec.seconds + ' 秒', spec.first && '首帧', spec.last && '尾帧'].filter(Boolean).join(' · ')
 function init(seed) {
   return {
@@ -39,7 +40,7 @@ function init(seed) {
     kind: seed.kind || 'text', prompt: seed.prompt || '', messages: seed.messages || null, size: '', seconds: seed.seconds || '',
     ratio: seed.ratio || '',
     attachments: seed.attachments || [], missingAttachments: [], systemPrompt: '', temperature: '', maxTokens: '',
-    stream: false,
+    stream: false, structured: false, schemaText: '',
     useFirst: !!seed.first && seed.kind !== 'text', useLast: !!seed.last && seed.kind === 'video',
   }
 }
@@ -124,6 +125,14 @@ function Request({ form, set, choose, configs, configure, frames, selectFrame, n
       </div>
       <label className="check"><input type="checkbox" aria-label="逐段显示回复" checked={form.stream === true}
         onChange={event => set({ stream: event.target.checked })}/>逐段显示回复</label>
+      <label className="check"><input type="checkbox" aria-label="按 JSON 结构回复" checked={form.structured === true}
+        onChange={event => set({ structured: event.target.checked })}/>按 JSON 结构回复</label>
+      {form.structured && <div className="ai-schema">
+        <label className="field">JSON Schema<textarea rows="7" aria-label="JSON Schema" spellCheck="false" value={form.schemaText}
+          placeholder='{"type":"object","properties":{...}}' onChange={event => set({ schemaText: event.target.value })}/></label>
+        <div className="group-head"><p className="hint">只接受 object 根节点；每个 object 都要 properties，required 可省略但全部字段都必填，额外字段会被拒绝。可选值写 ["string","null"]。</p>
+          <button type="button" className="link" onClick={() => set({ schemaText: JSON.stringify(EXAMPLE_SCHEMA, null, 2) })}>填入示例 Schema</button></div>
+      </div>}
       <p className="hint">留空使用模型默认值。部分推理模型不接受随机程度参数，请按服务商要求填写。逐段显示需服务商支持所选文本协议的流式响应；关闭时收到完整回复后一次显示。</p></details>
     </>}
     {draft && <FlashFields {...{ form, set, draft, insert }} select={selectAsset}/>}
@@ -179,6 +188,10 @@ function Result({ job, file, usePrompt, apply, action, archive, saved, busy, stu
   const [decode, setDecode] = useState('')
   const answer = useRef(null)
   const { kind, request, text } = job
+  let shown = text
+  if (request.schema && typeof text === 'string' && text.trim()) {
+    try { shown = JSON.stringify(JSON.parse(text), null, 2) } catch {}
+  }
   const Icon = icons[kind]
   const streaming = running(job) && job.stream === true
   useEffect(() => {
@@ -201,7 +214,8 @@ function Result({ job, file, usePrompt, apply, action, archive, saved, busy, stu
     {streaming && <div className="ai-stream-note"><RefreshCw className="spinning" size={15}/>正在逐段接收回复… 已收下 {text?.length || 0} 字</div>}
     <Notice error={job.error}/>
     {text && <>
-      <div className={'ai-answer' + (streaming ? ' streaming' : '')} ref={answer}>{text}</div>
+      <div className={'ai-answer' + (streaming ? ' streaming' : '')} ref={answer}>{shown}</div>
+      {request.schema && job.state === 'done' && <p className="ai-schema-note">已按 JSON Schema 在本地校验通过。</p>}
       <div className="ai-actions">
         <button className="btn small" disabled={busy || streaming} onClick={() => action(async () => { await api.copy(text); return '已复制文本' })}><Copy size={15}/>复制文本</button>
         <button className="btn small" disabled={busy || saved || streaming} title="另存一条文本提示词，将遵循当前同步设置" onClick={archive}><Save size={15}/>{saved ? '已存入提示词库' : '存入提示词库'}</button>
@@ -233,6 +247,8 @@ function Result({ job, file, usePrompt, apply, action, archive, saved, busy, stu
       <summary>查看提交内容和参数</summary>
       <p>{job.base}{endpoint(job, request.first, request.stream === true)}</p>
       <p>{job.source}　{params(request)}</p>
+      {request.schema && <details className="ai-schema-receipt"><summary>本次 JSON Schema</summary>
+        <pre>{JSON.stringify(request.schema, null, 2)}</pre></details>}
       {request.attachments?.length > 0 && <p>理解图片：{request.attachments.map(item => item.name).join('、')}（图片内容不保存在生成记录中）</p>}
       <div className="ai-original">{asText(request)}</div>
       <button className="link" onClick={() => usePrompt(kind, asText(request), request)}>载入文字和参数重新编辑<ArrowRight size={14}/></button>
@@ -408,7 +424,8 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
       }))) : []
       const payload = draft ? await flashSubmission(draft.input, confirmation?.revision) : {
         prompt: form.prompt, messages, size: form.size, seconds: form.seconds, ratio: form.ratio,
-        ...(form.kind === 'text' ? { attachments, temperature: form.temperature, maxTokens: form.maxTokens, stream: form.stream === true } : {}),
+        ...(form.kind === 'text' ? { attachments, temperature: form.temperature, maxTokens: form.maxTokens, stream: form.stream === true,
+          ...(form.structured === true ? { schema: parseSchemaText(form.schemaText) } : {}) } : {}),
         first: first ? new Uint8Array(await frames.first.arrayBuffer()) : null,
         last: last ? new Uint8Array(await frames.last.arrayBuffer()) : null,
       }
@@ -431,6 +448,7 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
       ratio: request.ratio, flashMode: request.mode, seed: request.seed, reloaded: true,
       temperature: request.temperature ?? '', maxTokens: request.maxTokens ?? '', missingAttachments: request.attachments || [],
       stream: request.stream === true,
+      structured: Boolean(request.schema), schemaText: request.schema ? JSON.stringify(request.schema, null, 2) : '',
       needsFrames: request.first || request.last || !!request.imageCount || !!request.audioCount } : next)
     view('compose')
   }
@@ -443,6 +461,7 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
       messages: [...messages, { role: 'assistant', content: job.text }, { role: 'user', content: '' }], conversation: true,
       temperature: job.request.temperature ?? '', maxTokens: job.request.maxTokens ?? '', attachments,
       stream: job.request.stream === true,
+      structured: Boolean(job.request.schema), schemaText: job.request.schema ? JSON.stringify(job.request.schema, null, 2) : '',
       missingAttachments: attachments.length ? [] : job.request.attachments || [],
     })
     view('compose')

@@ -1,6 +1,6 @@
 # PromptNest · AI 提示词工作台
 
-Windows x64 · 0.11.0
+Windows x64 · 0.12.0
 
 整理各类提示词，填写变量、恢复版本、跨设备精修镜头。桌面端可以分别接入文本、图片和视频模型，在同一个工作台完成从写词到成片、取帧和续拍的流程。单独使用提示词库和工作台无需模型接口。
 
@@ -67,7 +67,14 @@ Windows 交付包、截图和校验文件位于本地 `release/` 目录，未纳
 
 流式与完整请求的结果相同：生成记录仍保存最终文字、请求与参数（含 `stream: true`），密钥不进入记录、日志或备份。真实服务商对四种协议流式格式的兼容性、额度和计费仍需配置自己的接口后验证。
 
-### 在软件里完成一整套创作
+### 0.12.0 结构化 JSON 回复
+
+「文字生成参数（可选）」新增「按 JSON 结构回复」。勾选后填写一个 JSON Schema（或点「填入示例 Schema」），确认提交前会先在本地校验 Schema，并把它按协议放进请求：Chat Completions 用 `response_format.json_schema`，Responses 用 `text.format`，Anthropic Messages 用 `output_config.format`，Google Gemini 用 `generationConfig.responseMimeType` 与 `responseJsonSchema`。未勾选时不发送任何结构化字段，旧请求和旧记录保持不变。
+
+为避免发出服务商必然拒绝的 Schema，只接受四家严格模式共同支持的子集：根节点必须是 object；每个 object 的 `properties` 至少一个字段、全部字段必填，`additionalProperties` 必须为 `false`，`required` 可省略但会按全部字段补齐；可选值请写成 `["string","null"]` 这样的可空类型；支持 `enum`（仅字符串）。不支持数值区间、长度、正则、`$ref` 等关键字，也不会悄悄改写。Schema 本身限 20 KB、6 层、100 个字段；`description` 用来告诉模型每个字段想要什么。使用前请确认所选服务和模型的严格结构化输出能力。
+
+模型回复只有在能解析为 JSON 且逐字段通过同一 Schema 校验后才算完成；结果页显示缩进后的 JSON，并在回执中保留 Schema。不是 JSON、缺字段、多字段、类型不符或 enum 不合规会记为「未成功」并说明第一处差异，不会自动重试。流式下同样先逐段显示原文，结束后再校验，不合规时状态为「未成功」并保留已收文字。生成记录保存模型返回的 JSON 原文与 Schema，仍只保存在本机，不进入提示词同步或 JSON 备份。真实服务商的严格模式兼容性与字段支持需配置自己的接口后确认。
+### 在软件里完成一整套创作
 
 | 当前内容 | 下一步操作 |
 | --- | --- |
@@ -115,6 +122,8 @@ Windows 交付包、截图和校验文件位于本地 `release/` 目录，未纳
 
 勾选「逐段显示回复」时，文本请求改用各自的流式形式：Chat Completions、Responses、Anthropic Messages 在原路径的请求体加 `stream: true`；Gemini 改用 `/models/{model}:streamGenerateContent?alt=sse`。响应须为 `text/event-stream`，否则提示服务未返回流式响应且不会自动改用完整请求重试。
 
+勾选「按 JSON 结构回复」时，四家文本协议分别使用自己的结构化字段：Chat Completions 是 `response_format` 的 `json_schema`，Responses 是 `text.format`，Anthropic Messages 是 `output_config.format`，Google Gemini 是 `generationConfig.responseMimeType: application/json` 加 `responseJsonSchema`。Schema 只接受四家严格模式共同支持的子集，并在本地先校验；模型回复也必须在本地解析并通过同一 Schema 才算完成。不支持该能力的模型或兼容服务会返回错误，程序不会自动降级为非结构化请求。
+
 原生文字协议参考：[Claude Messages](https://platform.claude.com/docs/en/api/messages/create)、[Claude 模型列表](https://platform.claude.com/docs/en/api/models/list)、[Gemini Generate Content](https://aistudio.google.com/api-reference/generate-content.md)、[Gemini API 认证](https://ai.google.dev/gemini-api/docs/api-key?hl=en)。Anthropic 与 Gemini 模型列表支持分页；兼容服务不提供模型列表时可以直接手填模型 ID。
 
 ### 费用、历史与数据去向
@@ -127,7 +136,7 @@ Windows 交付包、截图和校验文件位于本地 `release/` 目录，未纳
 ## 换台电脑继续精修
 
 1. 在第一台电脑打开「影像工作台」。在右侧「额度试算」下方勾选「保留镜头设定」，点「存入提示词库」。这个选项默认开启，修改后随本机草稿记住。已经入库的镜头可点「更新到提示词库」。查看目标尾帧时先切回「续拍视频词」。
-2. 在两台电脑上设置同一个[同步目标](#从本机开始同步)，或在原机导出完整 JSON 备份，在新电脑导入并确认合并。建议两端都升级到 0.11.0。自托管同步服务可以继续使用 0.1.0。需要迁移本机素材和模型预设时，再到「创作素材」导出并导入 `.pnas` 迁移包。
+2. 在两台电脑上设置同一个[同步目标](#从本机开始同步)，或在原机导出完整 JSON 备份，在新电脑导入并确认合并。建议两端都升级到 0.12.0。自托管同步服务可以继续使用 0.1.0。需要迁移本机素材和模型预设时，再到「创作素材」导出并导入 `.pnas` 迁移包。
 3. 在第二台电脑按标题或光线、构图等描述搜索，展开「镜头设定」核对内容。点「精修」，会回到保存时的阶段和段号，主体、光线、动作、运镜等可以单独改。**参考帧和额度只保存在原机**，需在新电脑重新选图、核对单价。需要原图时先在原机导出 PNG。
 4. 点「更新到提示词库」保留同一条记录和历史版本，点「另存为新记录」保留两个方案。资料库中的原记录已变化时，旧草稿只允许另存。另一台电脑完成同步后，从资料库点「精修」读取新版。本机未入库的修改不会被自动覆盖。
 
@@ -282,6 +291,7 @@ npm run sync
 | `npm run test:workflow` | 在隔离 Electron 中验证命名配置、普通文字、双图理解与追问、文字转图、看图和改图、首帧视频、H.264 解码、导出、取帧、四种文字协议和重启恢复。使用本机 TLS 与合成素材，不调用真实模型；需要 OpenSSL 和 ffmpeg，支持测试发行包 |
 | `npm run test:assets` | 在隔离 Electron 中验证素材原文件与缩略图入库、离线搜索和相似画面、标签编辑/筛选/批量整理/库内找相似、重启与窄窗口布局、`.pnas` 导入导出、公开模型预设迁移及补本机密钥流程。需要 OpenSSL 和 ffmpeg，支持测试发行包 |
 | `npm run test:stream` | 在隔离 Electron 中通过真实 TLS 命名管道验证四种文字协议的 SSE 流式回复：逐段显示、完成前锁定动作、停止/断线/重启后保留已收文字且不重发、未勾选时不发 `stream`。需要 OpenSSL，支持测试发行包 |
+| `npm run test:structured` | 在隔离 Electron 中通过真实 TLS 命名管道验证四种文字协议的结构化 JSON 回复：本地 Schema 校验与拒收、四协议各自的字段、成功时缩进显示与回执、不合规回复记为未成功且不重试、重启后记录保留且不重发、未勾选时不发结构化字段。需要 OpenSSL，支持测试发行包 |
 | `npm run test:reuse` | 在隔离 Electron 中验证变量规则（数字、选项、必填）、常用变量组合、版本差异对照、分段核对、快速调用的保存与复制、操作系统级快捷键打开快速调用页、重启持久化与 960×640 布局。支持测试发行包 |
 | `npm run test:desktop` | 在独立 Electron 配置中验证主要交互 |
 | `npm run test:pair` | 启动两套桌面实例验证双向同步、逐项精修、版本与编辑冲突 |

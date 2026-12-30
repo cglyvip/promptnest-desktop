@@ -95,7 +95,7 @@ Agnes 国内站和国际站使用独立的凭证池。每个站点可以保存�
 ## 下一阶段
 
 1. **跨设备体验**　对真实云盘和 HTTPS 部署持续验证，增加同步文件归并和更细的冲突合并。托管账号、设备授权和团队空间按需要立项，先明确数据归属和访问权限。
-2. **模型接口扩展**　按选定服务的实际需求继续验证模型兼容性，逐项扩展结构化输出与其他协议参数（流式文字响应已于 0.11.0 实现）。
+2. **模型接口扩展**　按选定服务的实际需求继续验证模型兼容性，逐项扩展其他协议参数（流式文字响应已于 0.11.0 实现，结构化 JSON 回复已于 0.12.0 实现）。
 3. **素材检索增强**　按需扩展标签编辑、批量整理和更丰富的相似检索；仍保持本机优先，不把素材字节写入提示词同步。
 
 ### 0.9.0 更细的复用控制
@@ -129,6 +129,16 @@ Agnes 国内站和国际站使用独立的凭证池。每个站点可以保存�
 流式期间结果页逐段显示已收文字、字数与「正在逐段接收回复…」，滚动跟随；完成前复制、存入提示词库、继续对话、新对话等动作禁用。服务返回非 `text/event-stream` 时提示「服务未返回流式响应」且不自动改用完整请求重试。`desktop/generation.mjs` 的流式任务只有在完整响应通过校验后才记为完成并落盘最终文字；停止、断线、关闭应用时已收到的文字会保存并在结果页保留，状态为「结果待核实」，不会自动重发或续传。凭据若出现在回复中（即使跨增量拆分）会停止保存。
 
 验收覆盖：`tests/text-stream.test.mjs` 的 SSE 解析与四协议增量/结束/异常单测；`tests/inference.test.mjs` 的请求体与端点、流式不重试、凭据拦截单测；`tests/generation.test.mjs` 的完成、截断、停止、关闭重启任务状态单测；`tests/text-stream-desktop.mjs` 在隔离真实 Electron 窗口经临时 TLS 命名管道验证逐段显示、完成前动作锁定、停止、断线、重启后保留已收文字且单次请求、四种协议与未勾选时不发送 `stream`，并做 960×640 布局检查。真实服务商流式格式兼容性、额度与计费不在离线验收范围内。
+
+### 0.12.0 结构化 JSON 回复
+
+文本页「文字生成参数（可选）」新增「按 JSON 结构回复」。勾选后显示 JSON Schema 输入框与「填入示例 Schema」；确认提交前先在本地解析并校验 Schema，不合规时阻止发送且不发任何请求。Schema 只接受四家严格模式共同支持的子集：`object` 根节点、所有 object 的 `properties` 至少一个字段并全部必填、`additionalProperties: false`，可选值用可空类型（`["字符串类型","null"]`），`enum` 仅限字符串；数值区间、长度、正则、`$ref` 等关键字会明确报错而不改写。上限为 20 KB、6 层、100 个字段。
+
+四种文字协议分别映射：Chat Completions 用 `response_format.json_schema`（`strict: true`），Responses 用 `text.format`（`json_schema`, `strict: true`），Anthropic Messages 用 `output_config.format`，Google Gemini 用 `generationConfig.responseMimeType: application/json` 加 `responseJsonSchema`。未勾选时不发送任何结构化字段，旧请求和旧记录保持原样。生成记录携带 `structured: true` 与解析后的 `schema`，仍只在本机 `generation.sqlite`。
+
+回复必须能解析为 JSON 并通过同一 Schema 的逐字段校验才算完成；不是 JSON、缺字段、多字段、类型不符或 `enum` 不合规会记为「未成功」并指出第一处差异，不自动重试。结果页显示缩进后的 JSON 并保留「已按 JSON Schema 在本地校验通过」标记与回执 Schema。流式与结构化可同时勾选：逐段显示原文，完整结束后再校验，不合规时失败并保留已收文字。
+
+验收覆盖：`tests/json-schema.test.mjs` 的 Schema 规范化、共同子集拒收、大小/深度/字段数上限与模型回复校验；`tests/inference.test.mjs` 的四种协议结构化请求体字段、未勾选时不发字段、非法 JSON 与不合规回复终止失败且不重试、流式完成后校验；`tests/generation.test.mjs` 的记录 `structured` 摘要与 Schema 持久化、失败不落为完成、流式结构化完成与失败；`tests/structured-desktop.mjs` 在隔离真实 Electron 窗口经临时 TLS 命名管道验证本地 Schema 拒收零请求、四协议发送与成功缩进显示/回执、不合规回复与重启后保留且不重发。
 
 ## 技术边界
 

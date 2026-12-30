@@ -354,3 +354,88 @@ test('Streaming requires the stream flag before sending', async t => {
   await assert.rejects(api.stream(prepare(config, { prompt }), {}, () => {}), /流式文本/)
   assert.deepEqual(calls, [])
 })
+
+const replySchema = {
+  type: 'object',
+  properties: { title: { type: 'string' }, score: { type: ['integer', 'null'] } },
+  required: ['title', 'score'],
+  additionalProperties: false,
+}
+const replyText = '{"title": "测试", "score": 3}'
+
+for (const protocol of ['chat', 'responses', 'anthropic', 'gemini']) {
+  test(protocol + ' structured output sends the protocol-specific schema field and keeps the raw JSON text', async t => {
+    const { api, replies, calls, config } = fixture(t, protocol)
+    const fields = { schema: replySchema }
+    if (protocol === 'chat') replies.push({ choices: [{ message: { content: replyText }, finish_reason: 'stop' }] })
+    if (protocol === 'responses') replies.push({ status: 'completed', output: [{ content: [{ type: 'output_text', text: replyText }] }] })
+    if (protocol === 'anthropic') replies.push({ stop_reason: 'end_turn', content: [{ type: 'text', text: replyText }] })
+    if (protocol === 'gemini') replies.push({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: replyText }] } }] })
+    const result = await api.run(prepare(config, { prompt, ...fields }), fields, undefined, () => {})
+    assert.deepEqual(result, { text: replyText })
+    const body = JSON.parse(calls[0].body)
+    if (protocol === 'chat') {
+      assert.deepEqual(body.response_format, { type: 'json_schema', json_schema: { name: 'response', strict: true, schema: replySchema } })
+    } else if (protocol === 'responses') {
+      assert.deepEqual(body.text, { format: { type: 'json_schema', name: 'response', strict: true, schema: replySchema } })
+    } else if (protocol === 'anthropic') {
+      assert.deepEqual(body.output_config, { format: { type: 'json_schema', schema: replySchema } })
+    } else {
+      assert.equal(body.generationConfig.responseMimeType, 'application/json')
+      assert.deepEqual(body.generationConfig.responseJsonSchema, replySchema)
+    }
+  })
+  test(protocol + ' without a schema sends none of the structured fields', () => {
+    const config = profile(settings(protocol), null, vault)
+    const body = build(config, prepare(config, { prompt }))
+    assert.equal(body.response_format, undefined)
+    assert.equal(body.text, undefined)
+    assert.equal(body.output_config, undefined)
+    assert.equal(body.generationConfig?.responseMimeType, undefined)
+    assert.equal(prepare(config, { prompt }).schema, undefined)
+  })
+}
+
+test('Structured replies that are not JSON or violate the schema fail terminally and never echo the reply', async t => {
+  const { replies, run, calls, key } = fixture(t, 'chat')
+  const fields = { schema: replySchema }
+  const send = content => replies.push({ choices: [{ message: { content }, finish_reason: 'stop' }] })
+  send('这不是 JSON 回复')
+  await assert.rejects(run(fields), error => error.terminal === true && /不是有效的 JSON/.test(error.message))
+  send('这不是 JSON ' + key)
+  await assert.rejects(run(fields), error => !error.message.includes(key))
+  send('{"title": 1, "score": "高"}')
+  await assert.rejects(run(fields), error => error.terminal === true && /不符合 JSON Schema/.test(error.message) && /\$\.title/.test(error.message))
+  send('{"title": "只写一半"}')
+  await assert.rejects(run(fields), error => error.terminal === true && /score 缺少必填字段/.test(error.message))
+  send('{"title": "多写", "score": 1, "extra": true}')
+  await assert.rejects(run(fields), error => error.terminal === true && /extra 不是/.test(error.message))
+  send(replyText)
+  assert.deepEqual(await run(fields), { text: replyText })
+  assert.equal(calls.length, 6, 'a bad structured reply is never retried')
+})
+
+test('Prepare rejects schemas outside the common strict subset before any request is built', () => {
+  const config = profile(settings('chat'), null, vault)
+  for (const schema of [
+    { type: 'string' },
+    { type: 'object', properties: { a: { type: 'number', minimum: 0 } }, additionalProperties: false },
+    { type: 'object', properties: { a: { type: 'string' } }, required: ['a', 'b'], additionalProperties: false },
+    { type: 'object', properties: { a: { type: 'string' } }, additionalProperties: true },
+  ]) assert.throws(() => prepare(config, { prompt, schema }), ModelError)
+  assert.deepEqual(prepare(config, { prompt, schema: replySchema }).schema, replySchema)
+  assert.equal(prepare(config, { prompt, schema: undefined }).schema, undefined)
+})
+
+test('A streamed structured reply is checked after full completion and a bad one ends as a failure without retry', async t => {
+  const { api, replies, calls, config } = fixture(t, 'chat')
+  const chatText = text => 'data: ' + JSON.stringify({ choices: [{ delta: { content: text } }] }) + '\n\n'
+  const stop = 'data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n'
+  replies.push(sse([chatText(replyText), stop]))
+  const spec = prepare(config, { prompt, stream: true, schema: replySchema })
+  assert.equal(await api.stream(spec, {}, () => {}), replyText)
+  assert.deepEqual(JSON.parse(calls[0].body).response_format.json_schema.schema, replySchema)
+  replies.push(sse([chatText('{"title": "缺字段"}'), stop]))
+  await assert.rejects(api.stream(spec, {}, () => {}), error => error.terminal === true && /不符合 JSON Schema/.test(error.message))
+  assert.equal(calls.length, 2)
+})

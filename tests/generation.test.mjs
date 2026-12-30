@@ -383,3 +383,55 @@ test('Closing the app during a stream persists the received text and reopening n
   assert.match(job.error, /部分文字/)
   reopened.close()
 })
+
+const genReplySchema = {
+  type: 'object',
+  properties: { title: { type: 'string' }, score: { type: ['integer', 'null'] } },
+  required: ['title', 'score'],
+  additionalProperties: false,
+}
+
+test('A structured text job records the schema, stores only a reply that fits it, and stays done after restart', async t => {
+  const { ai, config, replies, bodies, settled, restart } = await textSetup(t)
+  const text = '{"title":"标题","score":7}'
+  replies.push(Response.json({ choices: [{ message: { content: text }, finish_reason: 'stop' }] }))
+  const id = ai.submit({ kind: 'text', revision: config.revision, prompt: '输出 JSON', schema: genReplySchema })
+  const job = await settled(id)
+  assert.equal(job.state, 'done')
+  assert.equal(job.text, text)
+  assert.equal(job.structured, true)
+  assert.deepEqual(job.request.schema, genReplySchema)
+  assert.deepEqual(bodies[0].response_format.json_schema.schema, genReplySchema)
+  assert.equal(bodies[0].response_format.json_schema.strict, true)
+  assert.equal(restart().detail(id).text, text)
+})
+
+test('A structured reply with the wrong shape is a terminal failure, keeps no text, and is never retried', async t => {
+  const { ai, config, replies, calls, settled, restart } = await textSetup(t)
+  replies.push(Response.json({ choices: [{ message: { content: '{"title":"缺分数"}' }, finish_reason: 'stop' }] }))
+  const id = ai.submit({ kind: 'text', revision: config.revision, prompt: '输出 JSON', schema: genReplySchema })
+  const job = await settled(id)
+  assert.equal(job.state, 'failed')
+  assert.match(job.error, /不符合 JSON Schema/)
+  assert.equal(job.text, null)
+  assert.equal(calls.length, 1)
+  assert.equal(restart().detail(id).state, 'failed')
+})
+
+test('A streamed structured job completes only on a fitting reply; a bad one fails and keeps what arrived', async t => {
+  const { ai, config, replies, events, settled } = await textSetup(t)
+  const good = '{"title":"分块","score":1}'
+  const pieces = [good.slice(0, 10), good.slice(10)]
+  replies.push(new Response(pieces.map(text => chatDelta(text)).join('') + chatStop, { headers: { 'Content-Type': 'text/event-stream' } }))
+  const id = ai.submit({ kind: 'text', revision: config.revision, prompt: '输出 JSON', schema: genReplySchema, stream: true })
+  const job = await settled(id)
+  assert.equal(job.state, 'done')
+  assert.equal(job.text, good)
+  assert.equal(job.structured, true)
+  replies.push(new Response(chatDelta('{"title":"坏"}') + chatStop, { headers: { 'Content-Type': 'text/event-stream' } }))
+  const second = ai.submit({ kind: 'text', revision: config.revision, prompt: '输出 JSON', schema: genReplySchema, stream: true })
+  const failed = await settled(second)
+  assert.equal(failed.state, 'failed')
+  assert.match(failed.error, /不符合 JSON Schema/)
+  assert.equal(failed.text, '{"title":"坏"}')
+})

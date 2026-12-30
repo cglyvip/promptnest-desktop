@@ -1,7 +1,7 @@
 {
   "name": "promptnest-desktop",
   "productName": "PromptNest",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "AI 提示词工作台",
   "author": "PromptNest",
   "private": true,
@@ -23,6 +23,7 @@
     "test:studio": "node tests/studio.mjs",
     "test:models": "node tests/models-desktop.mjs",
     "test:stream": "node tests/text-stream-desktop.mjs",
+    "test:structured": "node tests/structured-desktop.mjs",
     "test:assets": "node tests/assets-desktop.mjs",
     "test:reuse": "node tests/reuse-desktop.mjs",
     "test:workflow": "node tests/creative-workflow.mjs",
@@ -66,7 +67,8 @@
       "src/workspace.mjs",
       "package.json",
       "src/actions.mjs",
-      "src/asset-tags.mjs"
+      "src/asset-tags.mjs",
+      "src/json-schema.mjs"
     ],
     "win": {
       "icon": "desktop/icon.ico"
