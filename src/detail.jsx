@@ -4,7 +4,7 @@ import {
   ChevronDown, Layers, Clapperboard, Sparkles, Files, CircleAlert, ArchiveRestore,
 } from 'lucide-react'
 import { variablesIn, fieldName, promptOutput, promptContent, interpolate, savePrompt, ROLES, getType } from './domain.mjs'
-import { Favorite, IconButton, Highlight, TypeIcon, formatDate } from './ui.jsx'
+import { Favorite, IconButton, Highlight, TypeIcon, formatDate, Notice } from './ui.jsx'
 import { VariableFields } from './editors.jsx'
 import { api, errorText } from './bridge.mjs'
 import { canRefine, CAMERA_NAMES, STAGES } from './shot.mjs'
@@ -52,8 +52,27 @@ function Template({ prompt, types, copy }) {
   </>
 }
 
-function Versions({ prompt, types, save }) {
+function Versions({ prompt, types, save, notify }) {
   const [selected, setSelected] = useState('')
+  const [linking, setLinking] = useState(null)
+  const [assets, setAssets] = useState([])
+  const [linkError, setLinkError] = useState('')
+  async function beginLink(item) {
+    const content = item.content
+    const body = content.format === 'chat' ? content.messages.map(message => message.content).join('\n\n') : content.content
+    try {
+      setLinkError('')
+      setAssets(await api.assets.list({}))
+      setLinking({ item, prompt: { promptId: prompt.id, versionId: item.id, title: content.title, model: content.model, body } })
+    } catch (error) { notify(errorText(error), true) }
+  }
+  async function link(asset) {
+    try {
+      await api.assets.update(asset.id, { source: { type: 'prompt', id: prompt.id, versionId: linking.item.id }, prompt: linking.prompt })
+      setLinking(null)
+      notify('已将提示词版本关联到素材')
+    } catch (error) { setLinkError(errorText(error)) }
+  }
   if (!prompt.history.length) return <div className="blank"><History size={28}/><strong>暂无历史版本</strong><span>保存编辑后，可以在这里查看和恢复之前的内容。</span></div>
   return <div className="versions">{prompt.history.map(item => {
     const type = getType(types, item.content.typeId)
@@ -67,10 +86,18 @@ function Versions({ prompt, types, save }) {
         <ShotSettings prompt={item.content}/>
         <div className="prompt-block"><Highlight text={promptOutput(item.content, type, {}, true)}/></div>
         {Object.entries(item.content.variables).map(([key, value]) => <div key={key}>{key}　{value}</div>)}
-        <button className="btn" onClick={() => save(item.content, '已恢复历史版本')}><RotateCcw size={15}/>恢复此版本</button>
+        <div className="buttons">
+          <button className="btn" onClick={() => save(item.content, '已恢复历史版本')}><RotateCcw size={15}/>恢复此版本</button>
+          {api.assets && <button className="btn" onClick={() => beginLink(item)}><Files size={15}/>关联到素材</button>}</div>
       </div>}
     </article>
-  })}</div>
+  })}
+    {linking && <div className="asset-linker"><strong>选择要关联的作品 · {linking.item.content.title}</strong>
+      {!assets.length && <p className="hint">素材库为空。请先到「创作素材」添加图片或视频。</p>}
+      <div className="asset-linker-list">{assets.map(asset => <button key={asset.id} className="btn small" onClick={() => link(asset)}>
+        {asset.name}</button>)}</div>
+      <Notice error={linkError}/><button className="link" onClick={() => setLinking(null)}>取消关联</button></div>}
+  </div>
 }
 
 export function Detail({ prompt, types, usage, edit, duplicate, toggle, mutate, notify, chooseTag, select, original, viewOriginal, openStudio, generate }) {
@@ -179,7 +206,7 @@ export function Detail({ prompt, types, usage, edit, duplicate, toggle, mutate, 
           </div>
           <div className="prompt-block preview"><Highlight text={result}/></div>
         </>}
-        {!prompt.deletedAt && tab === 'versions' && <Versions prompt={prompt} types={types} save={save}/>}
+        {!prompt.deletedAt && tab === 'versions' && <Versions prompt={prompt} types={types} save={save} notify={notify}/>}
       </div>
     </div>
     <div className="detail-foot">

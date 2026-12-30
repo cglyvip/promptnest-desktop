@@ -1,7 +1,7 @@
 {
   "name": "promptnest-desktop",
   "productName": "PromptNest",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "AI 提示词工作台",
   "author": "PromptNest",
   "private": true,
@@ -22,6 +22,7 @@
     "test:pair": "node tests/two-desktops.mjs",
     "test:studio": "node tests/studio.mjs",
     "test:models": "node tests/models-desktop.mjs",
+    "test:assets": "node tests/assets-desktop.mjs",
     "test:workflow": "node tests/creative-workflow.mjs",
     "test:upgrade": "node tests/upgrade.mjs",
     "test:service": "node tests/service-desktops.mjs",

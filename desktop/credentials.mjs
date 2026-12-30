@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { agnesSites } from '../src/agnes.mjs'
-import { encryptKey, profile } from './inference.mjs'
-import { kinds } from '../src/providers.mjs'
+import { encryptKey, profile, publicConnection } from './inference.mjs'
+import { kinds, localService } from '../src/providers.mjs'
 
 function siteFor(config) {
   if (!['video', 'image'].includes(config?.kind)) return
@@ -13,6 +13,11 @@ function siteFor(config) {
 function idsFor(config) {
   if (Array.isArray(config?.credentialIds)) return [...new Set(config.credentialIds.filter(id => typeof id === 'string' && id))]
   return typeof config?.credentialId === 'string' && config.credentialId ? [config.credentialId] : []
+}
+
+function canUseWithoutCredential(config) {
+  if (config?.encrypted || idsFor(config).length) return true
+  try { return localService(config?.base) } catch { return false }
 }
 
 export function credentialProvider(db, vault) {
@@ -43,6 +48,18 @@ export function credentialProvider(db, vault) {
       return { id: row.id, kind: row.kind, name: row.name, protocol: config.protocol, base: config.base, model: config.model,
         hasKey: !!config.encrypted || idsFor(config).length > 0, updatedAt: row.updated_at,
         ...(config.site ? { site: config.site, credentialIds: idsFor(config) } : {}) }
+    })
+  }
+  // Migration packs only carry the public connection shape. Keys, ciphertext,
+  // credential references and local availability flags stay on this device.
+  function exportPresets() {
+    return db.prepare('SELECT kind,name,value FROM model_presets ORDER BY kind,rowid').all().map(row => {
+      const config = JSON.parse(row.value)
+      return {
+        kind: row.kind, name: row.name, protocol: config.protocol, base: config.base, model: config.model,
+        ...(config.path ? { path: config.path } : {}),
+        ...(config.site ? { site: config.site } : {}),
+      }
     })
   }
   function presetName(value, raw = '') {
@@ -194,6 +211,7 @@ export function credentialProvider(db, vault) {
     const row = typeof id === 'string' && readPreset.get(id)
     if (!row) throw new Error('找不到该模型配置。')
     const config = JSON.parse(row.value)
+    if (!canUseWithoutCredential(config)) throw new Error('请先为这套模型配置填写本机 API 密钥并保存。')
     resolve(config) // Validate credential references before replacing the active configuration.
     const stored = { ...config, presetId: row.id, presetName: row.name, revision: randomUUID() }
     writeProfile.run(row.kind, JSON.stringify(stored))
@@ -214,6 +232,25 @@ export function credentialProvider(db, vault) {
       db.prepare('DELETE FROM model_presets WHERE id=?').run(id)
       return presetList()
     })
+  }
+  // Asset packs carry public connection metadata only. A local credential must
+  // be chosen explicitly before an imported preset becomes usable.
+  function importPreset(input) {
+    if (!input || !Object.hasOwn(kinds, input.kind) || typeof input.name !== 'string' || !input.name.trim()) {
+      throw new Error('导入的模型预设无效。')
+    }
+    const name = presetName(input.name)
+    const existing = db.prepare('SELECT id FROM model_presets WHERE kind=? AND name=?').get(input.kind, name)
+    if (existing) {
+      const config = JSON.parse(existing.value)
+      return { id: existing.id, needsCredential: !canUseWithoutCredential(config), existing: true }
+    }
+    const count = db.prepare('SELECT COUNT(*) AS count FROM model_presets WHERE kind=?').get(input.kind).count
+    if (count >= 50) return { needsCredential: false, skipped: true }
+    const config = publicConnection(input)
+    const id = randomUUID()
+    writePreset.run(id, input.kind, name, JSON.stringify(config), Date.now())
+    return { id, needsCredential: true }
   }
   function add({ site, label, key }) {
     if (typeof key !== 'string' || !key.trim()) throw new Error('请填写 API 密钥。')
@@ -237,5 +274,5 @@ export function credentialProvider(db, vault) {
     db.prepare('DELETE FROM credentials WHERE id=?').run(id)
     return list()
   }
-  return { list, add, remove, resolve, request, save, presetList, savePreset, usePreset, removePreset }
+  return { list, add, remove, resolve, request, save, presetList, exportPresets, savePreset, usePreset, removePreset, importPreset }
 }

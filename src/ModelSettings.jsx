@@ -46,7 +46,16 @@ function initial(kind, config, protocol = config?.protocol || defaults[kind]) {
     path: config?.path || '/videos', key: '', presetId: config?.presetId || '' }
 }
 
-export function ModelSettings({ configs, initialKind, onChange, close }) {
+function isLocalBase(base) {
+  try { return localService(base) } catch { return false }
+}
+
+function presetDraft(kind, preset) {
+  const draft = initial(kind, { ...preset, presetId: preset.id || '' }, preset.protocol)
+  return { ...draft, anonymous: false, key: '', presetId: preset.id || '' }
+}
+
+export function ModelSettings({ configs, initialKind, onChange, close, imported }) {
   const [kind, setKind] = useState(initialKind)
   const [forms, setForms] = useState({})
   const [busy, setBusy] = useState(false)
@@ -61,8 +70,10 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
   const [presetNames, setPresetNames] = useState({})
   const [presetSelections, setPresetSelections] = useState({})
   const [presetError, setPresetError] = useState('')
+  const [adopted, setAdopted] = useState('')
   const saved = configs[kind]
-  const form = forms[kind] || initial(kind, saved)
+  const importDraft = imported && imported.kind === kind && adopted === imported.id ? presetDraft(kind, imported) : null
+  const form = forms[kind] || importDraft || initial(kind, saved)
   const agnes = isAgnes(form.protocol)
   const available = credentials?.filter(item => item.site === form.site) || []
   const selectedIds = Array.isArray(form.credentialIds) ? form.credentialIds : form.credentialId ? [form.credentialId] : []
@@ -71,6 +82,7 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
   const kindPresets = presets?.filter(item => item.kind === kind) || []
   const selectedPresetId = presetSelections[kind] ?? saved?.presetId ?? ''
   const presetTarget = kindPresets.find(item => item.id === selectedPresetId)
+  const presetNeedsKey = Boolean(presetTarget && !presetTarget.hasKey && !isLocalBase(presetTarget.base))
   const newPresetName = presetNames[kind] || ''
   const usersOf = id => [...new Set([
     ...Object.values(configs).filter(c => (c.credentialIds || [c.credentialId]).includes(id)).map(c => kinds[c.kind] + '当前接口'),
@@ -83,6 +95,11 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
       .catch(cause => { if (live) setVaultError(errorText(cause)) })
     api.ai.presets().then(list => { if (live) setPresets(list) })
       .catch(cause => { if (live) setPresetError(errorText(cause)) })
+    if (imported?.id) {
+      setAdopted(imported.id)
+      setPresetSelections(prev => ({ ...prev, [imported.kind]: imported.id }))
+      setPresetNames(prev => ({ ...prev, [imported.kind]: imported.name || '' }))
+    }
     return () => { live = false }
   }, [])
   function switchProtocol(protocol) {
@@ -96,7 +113,7 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
   }
   let local = false
   try { local = localService(form.base) } catch { /* Address is still being typed. */ }
-  const canReuse = saved?.hasKey && form.base.trim().replace(/\/+$/, '') === saved.base
+  const canReuse = !adopted && saved?.hasKey && form.base.trim().replace(/\/+$/, '') === saved.base
   function reset() { setModels(null); setError(''); setConfirm(''); setDeleteId(''); setAdded('') }
   function update(patch) {
     if (patch.model === undefined) reset()
@@ -132,20 +149,33 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
           if (!selectedIds.length && !form.key.trim()) throw new Error('请至少选择一个轮换凭证，或填写新的 API 密钥。')
         }
         if (['usePreset', 'deletePreset'].includes(action) && !presetTarget) throw new Error('请先选择已保存的模型配置。')
+        if (action === 'usePreset' && presetNeedsKey) {
+          setForms(prev => ({ ...prev, [kind]: presetDraft(kind, presetTarget) }))
+          setAdopted(presetTarget.id)
+          setPresetSelections(prev => ({ ...prev, [kind]: presetTarget.id }))
+          setPresetNames(prev => ({ ...prev, [kind]: presetTarget.name }))
+          reset()
+          throw new Error('请填写本机 API 密钥并保存，再启用这套模型配置。')
+        }
         const next = action === 'clear' ? await api.ai.clear(kind)
-          : action === 'savePreset' ? await api.ai.savePreset({ ...form, presetId: undefined, presetName: newPresetName })
+          : action === 'savePreset' ? await api.ai.savePreset({ ...form, presetId: adopted || undefined, presetName: newPresetName })
             : action === 'usePreset' ? await api.ai.usePreset(presetTarget.id)
               : action === 'deletePreset' ? await api.ai.removePreset(presetTarget.id)
                 : await api.ai.save(form)
-        const item = next[kind]
+        // Every mutation returns the complete current config map. Send it to
+        // the parent so the composer uses the new interface immediately and
+        // cannot keep showing the previous preset after the dialog closes.
+        const current = action === 'deletePreset' ? await api.ai.profiles() : next
+        const item = current[kind]
         if (item?.credentialId) {
           setCredentials(prev => !prev || prev.some(c => c.id === item.credentialId) ? prev :
             [...prev, { id: item.credentialId, site: item.site, label: item.credentialLabel }])
         }
-        onChange(next)
+        onChange(current)
         setPresetSelections(prev => ({ ...prev, [kind]: item?.presetId || '' }))
         if (action === 'savePreset') setPresetNames(prev => ({ ...prev, [kind]: '' }))
         setForms(prev => ({ ...prev, [kind]: null }))
+        setAdopted('')
         reset()
         try { setPresets(await api.ai.presets()); setPresetError('') }
         catch (cause) { setPresetError(errorText(cause)) }
@@ -166,7 +196,7 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
   return <Modal wide title="模型接口" onClose={exit} footer={<>
     {saved && <button className="link warn" disabled={busy} onClick={() => { setError(''); setConfirm('clear') }}><Trash2 size={15}/>清除当前接口</button>}
     <div className="buttons"><button className="btn" disabled={busy} onClick={exit}>完成</button>
-      <button className="btn primary" disabled={busy || (agnes && !credentials)} onClick={() => invoke('save')}><Check size={16}/>保存{kinds[kind]}接口</button></div>
+      <button className="btn primary" disabled={busy || (agnes && !credentials)} onClick={() => invoke(adopted ? 'savePreset' : 'save')}><Check size={16}/>{adopted ? '保存密钥并启用' : '保存' + kinds[kind] + '接口'}</button></div>
   </>}>
     <KindTabs kind={kind} configs={configs} disabled={busy} choose={next => { reset(); setKind(next) }}/>
     <div className="ai-settings" key={kind}>
@@ -179,7 +209,7 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
           </select></label>
           <div className="model-preset-actions">
             <button type="button" className="btn" disabled={busy || !presetTarget}
-              onClick={() => forms[kind] ? setConfirm('switchPreset') : invoke('usePreset')}>使用所选配置</button>
+              onClick={() => forms[kind] ? setConfirm('switchPreset') : invoke('usePreset')}>{presetNeedsKey ? '填写密钥' : '使用所选配置'}</button>
             <button type="button" className="btn" disabled={busy || !presetTarget} onClick={() => { setError(''); setConfirm('deletePreset') }}>删除所选配置</button>
           </div>
         </div>
@@ -190,7 +220,8 @@ export function ModelSettings({ configs, initialKind, onChange, close }) {
           <button type="button" className="btn" disabled={busy || !presets || !newPresetName.trim() || agnes && !credentials}
             onClick={() => invoke('savePreset')}><Plus size={15}/>保存为新配置</button>
         </div>
-        <p className="hint">{saved?.presetName ? '当前使用「' + saved.presetName + '」。底部保存按钮会更新这套配置。' : '可将下方的地址、模型和密钥保存为独立配置。'}
+        {adopted && <p className="ai-warning">已载入导入的模型配置「{newPresetName}」。请填写本机 API 密钥并保存；密钥不会从迁移包导入。</p>}
+        <p className="hint">{saved?.presetName && !adopted ? '当前使用「' + saved.presetName + '」。底部保存按钮会更新这套配置。' : '可将下方的地址、模型和密钥保存为独立配置。'}
           每种类型可保存多套配置，切换后用于后续生成，已有作品仍保留。</p>
         <Notice error={presetError}/>
       </div>

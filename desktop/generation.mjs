@@ -141,7 +141,9 @@ export function generation(filename, vault, notify, { interval, maxPoll, downloa
   }
   return {
     configList, history, detail, asset,
+    importPreset: credentials.importPreset,
     presets: credentials.presetList,
+    exportPresets: credentials.exportPresets,
     savePreset(input) {
       ensureIdle()
       credentials.savePreset(input, saved(input.kind))

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Search, Plus, Star, Clock3, Trash2, Folder, ArrowDownUp, SlidersHorizontal, LayoutGrid, Sparkles,
-  ArrowLeftRight, PanelLeftClose, PanelLeftOpen, Check, CircleAlert, FolderSync, Clapperboard, X, Pencil, FolderOpen, ChevronRight,
+  ArrowLeftRight, PanelLeftClose, PanelLeftOpen, Check, CircleAlert, FolderSync, Clapperboard, X, Pencil, FolderOpen, ChevronRight, Images,
 } from 'lucide-react'
 import { api, errorText } from './bridge.mjs'
 import { BUILTIN_TYPES, getType, promptContent, now, promptOutput } from './domain.mjs'
@@ -11,10 +11,12 @@ import { TypeEditor, PromptEditor } from './editors.jsx'
 import { Detail } from './detail.jsx'
 import { Studio } from './Studio.jsx'
 import { Generation } from './Generation.jsx'
+import { Assets } from './Assets.jsx'
 import { frameRatio, makeShot } from './shot.mjs'
 import { SyncSettings, Transfer } from './settings.jsx'
 import mark from './mark.png'
 import './styles.css'
+import './assets.css'
 
 const mainNav = [
   ['all', '全部提示词', LayoutGrid], ['favorite', '我的收藏', Star], ['recent', '最近使用', Clock3],
@@ -32,6 +34,9 @@ function Sidebar({ collapsed, collapse, types, counts, route, navigate, folders,
     <div className="side-scroll">
       {api.ai && <button className="nav-item ai-entry" title="AI 创作" onClick={() => open({ key: 'generate' })}>
         <Sparkles size={17}/><span>AI 创作</span><ChevronRight size={15}/>
+      </button>}
+      {api.assets && <button className={'nav-item assets-entry ' + (route === 'assets' ? 'active' : '')} title="创作素材" onClick={() => navigate('assets')}>
+        <Images size={17}/><span>创作素材</span><ChevronRight size={15}/>
       </button>}
       <button className={'nav-item studio-entry ' + (route === 'studio' ? 'active' : '')} title="影像工作台" onClick={() => navigate('studio')}>
         <Clapperboard size={17}/><span>影像工作台</span><ChevronRight size={15}/>
@@ -212,6 +217,7 @@ function App({ data }) {
     <Sidebar collapsed={collapsed} collapse={() => setCollapsed(!collapsed)} route={folder ? '' : route} types={types}
       counts={counts} navigate={navigate} open={open} folders={folders} folder={folder} selectFolder={value => { navigate(); setFolder(value) }}/>
     {route === 'studio' ? <Studio key={studioSource?.start?.id} source={studioSource} prompts={active} notify={notify} jump={id => navigate('all', id)}/> :
+    route === 'assets' ? <Assets notify={notify} back={() => navigate('all')}/> :
     <main>
       <header className="topbar">
         <div className="search">

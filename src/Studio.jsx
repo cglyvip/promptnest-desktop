@@ -7,6 +7,8 @@ import { errorText, api } from './bridge.mjs'
 import { Modal, Notice, IconButton } from './ui.jsx'
 import { Frames, removeUnused } from './frames.jsx'
 import { Generation } from './Generation.jsx'
+import { readFrame } from './frames.jsx'
+import { inspectAssetFile } from './asset-client.mjs'
 import {
   makeShot, nextShot, compose, estimate, inspectShot, toLibrary, fromLibrary, matchingDraft,
   archiveRef, archiveChanged, STAGES, CAMERA_NAMES, RATIOS, PRESETS,
@@ -152,6 +154,7 @@ function Preview({ shot, patch, prompts, notify, jump, add, nextNumber }) {
   const [saving, setSaving] = useState(false)
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(null)
+  const [assetBusy, setAssetBusy] = useState(false)
   const output = compose(shot)
   const positive = target ? output.target : output.positive
   const negative = target ? shot.negative : output.negative
@@ -208,6 +211,21 @@ function Preview({ shot, patch, prompts, notify, jump, add, nextNumber }) {
     } catch (error) { notify(errorText(error), true) }
     finally { setSaving(false) }
   }
+  async function saveFrameAsset(frame) {
+    if (!frame || assetBusy) return
+    setAssetBusy(true)
+    try {
+      const blob = await readFrame(frame)
+      const file = new File([blob], frame.name || '参考帧.png', { type: 'image/png' })
+      const media = await inspectAssetFile(file)
+      const result = await api.assets.add({ name: (shot.title || '镜头') + ' · 第 ' + shot.number + ' 段.png', original: media.original,
+        thumb: media.thumb, width: media.width, height: media.height, signature: media.signature, mime: media.mime,
+        origin: frame.origin || '影像工作台参考帧', source: archive ? { type: 'prompt', id: archive.id, versionId: 'current' } : null,
+        prompt: { promptId: archive?.id || 'shot-' + shot.id, versionId: 'current', title: shot.title || '新镜头', model: shot.stage ? shot.videoModel : shot.imageModel, body: positive } })
+      notify(result.duplicate ? '素材库已有相同参考帧' : '参考帧已保存到创作素材')
+    } catch (error) { notify(errorText(error), true) }
+    finally { setAssetBusy(false) }
+  }
   function advance() {
     if (!video) patch({ stage: 1 })
     else add(nextShot(shot, nextNumber))
@@ -254,6 +272,8 @@ function Preview({ shot, patch, prompts, notify, jump, add, nextNumber }) {
           ? (video ? '本段动作、运镜和生图设定' : '本阶段的生图设定') + '随库同步，换台电脑也能逐项精修。'
           : '仅保存成品文字、生成参数和备注。历史版本中的镜头设定仍会保留。'}参考帧和额度不随库同步。</p>
         {changed && <p className="studio-hint warn">{previous ? '资料库已有更新' : '原记录已移出资料库'}，保存时会另建记录。</p>}
+        {api.assets && (shot.first || shot.last) && <button className="link" disabled={assetBusy} onClick={() => saveFrameAsset(shot.first || shot.last)}>
+          {assetBusy ? '正在保存参考帧…' : '保存参考帧到创作素材'}</button>}
         <div className="archive-row">
           <button className="link" disabled={saving} onClick={() => save()}><Save size={15}/>{changed ? '另存为新记录' : updating ? '更新到提示词库' : '存入提示词库'}</button>
           {updating && <button className="link" disabled={saving} onClick={() => save(true)}>另存为新记录</button>}

@@ -13,6 +13,7 @@ let win
 let store
 let sync
 let models
+let assets
 let selectedFolder
 
 async function launch() {
@@ -22,6 +23,7 @@ async function launch() {
   const { MAX_BACKUP_BYTES } = await import('../src/domain.mjs')
   const { makeBackup } = await import('../src/workspace.mjs')
   const { generation } = await import('./generation.mjs')
+  const { assets: openAssets } = await import('./assets.mjs')
   store = openLocal(path.join(app.getPath('userData'), 'library.sqlite'))
   const snapshot = () => ({ ...view(store.state), status: sync.status(), desktop: true })
   let lastView
@@ -66,6 +68,44 @@ async function launch() {
     if (canceled) return false
     if (path.extname(filePath).toLowerCase() !== '.' + ext) throw new Error('请选择正确的文件扩展名。')
     return saveFile(filePath, bytes)
+  })
+  function localAssets() {
+    return assets ??= openAssets(path.join(app.getPath('userData'), 'assets.sqlite'))
+  }
+  for (const action of ['list', 'detail', 'add', 'update', 'remove', 'asset', 'presetList']) {
+    handle('assets:' + action, (...args) => localAssets()[action](...args))
+  }
+  handle('assets:export', async () => {
+    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+      title: '导出素材迁移包', defaultPath: 'PromptNest-assets-' + new Date().toISOString().slice(0, 10) + '.pnas',
+      filters: [{ name: 'PromptNest 素材迁移包', extensions: ['pnas'] }],
+    })
+    if (canceled) return null
+    if (path.extname(filePath).toLowerCase() !== '.pnas') throw new Error('请选择 .pnas 扩展名。')
+    const bytes = localAssets().exportPack(localModels().exportPresets())
+    await saveFile(filePath, bytes)
+    return { path: filePath, bytes: bytes.length }
+  })
+  handle('assets:import', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      title: '导入素材迁移包', properties: ['openFile'], filters: [{ name: 'PromptNest 素材迁移包', extensions: ['pnas'] }],
+    })
+    if (canceled) return null
+    const { readFile } = await import('node:fs/promises')
+    const bytes = await readFile(filePaths[0])
+    if (bytes.length > 520 * 1024 * 1024) throw new Error('素材迁移包超过 512 MB。')
+    const result = localAssets().importPack(bytes, localModels())
+    return result
+  })
+  handle('assets:export-file', async (id, variant) => {
+    const item = localAssets().asset(id, variant)
+    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+      title: variant === 'thumb' ? '导出素材缩略图' : '导出素材原文件', defaultPath: item.name,
+      filters: [{ name: item.mime, extensions: [item.ext] }],
+    })
+    if (canceled) return false
+    if (path.extname(filePath).toLowerCase() !== '.' + item.ext) throw new Error('请选择正确的文件扩展名。')
+    return saveFile(filePath, item.bytes)
   })
   handle('library:change', command => {
     const { state, ...result } = change(store.state, command)
@@ -159,6 +199,7 @@ else {
   })
   app.on('window-all-closed', () => app.quit())
   app.on('will-quit', () => {
+    assets?.close()
     models?.close()
     sync?.close()
     store?.close()

@@ -1,0 +1,353 @@
+import assert from 'node:assert/strict'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import test from 'node:test'
+import {
+  assets, decodeAssetPack, encodeAssetPack, signatureDistance, similarAssets, validSignature,
+} from '../desktop/assets.mjs'
+import { averageHash, colorSignature, mergeSignatures } from '../src/asset-signature.mjs'
+
+async function setup(t) {
+  const root = await mkdtemp(join(tmpdir(), 'promptnest-assets-'))
+  const file = join(root, 'assets.sqlite')
+  let store = assets(file)
+  const opened = new Set([store])
+  const reopen = () => {
+    const previous = store
+    store = assets(file)
+    opened.delete(previous)
+    opened.add(store)
+    try { previous.close() } catch {}
+    return store
+  }
+  t.after(async () => {
+    for (const item of opened) { try { item.close() } catch {} }
+    opened.clear()
+    await rm(root, { recursive: true, force: true })
+  })
+  const fresh = () => {
+    const next = assets(join(root, 'fresh-' + Math.random().toString(36).slice(2) + '.sqlite'))
+    opened.add(next)
+    return next
+  }
+  return { file, reopen, fresh, get store() { return store } }
+}
+
+const png = await readFile(new URL('../src/mark.png', import.meta.url))
+const signature = mergeSignatures(averageHash(Array.from({ length: 64 }, (_, i) => i % 7)),
+  colorSignature(Array.from({ length: 64 }, (_, i) => 40 + i)))
+
+test('asset signatures combine a 64-bit brightness shape with 64 color samples', () => {
+  assert.equal(signature.length, 128)
+  assert.ok(validSignature(signature))
+  assert.equal(signatureDistance(signature, signature), 0)
+  assert.ok(signatureDistance(signature, signature.map((value, index) => index < 64 ? 1 - value : Math.min(1, value + 0.25))) > 0)
+  assert.equal(signatureDistance(signature, [1, 2]), null)
+})
+
+test('asset library stores original bytes, thumbnail, prompt version and survives restart', async t => {
+  const { store, reopen, fresh } = await setup(t)
+  const result = store.add({ name: '台灯参考.png', original: png, thumb: png, width: 256, height: 256,
+    signature, origin: '素材库导入', source: { type: 'prompt', id: 'prompt-1', versionId: 'version-1' },
+    prompt: { promptId: 'prompt-1', versionId: 'version-1', title: '台灯', model: 'vision-test', body: '暖色台灯' }, tags: ['台灯', '暖色'] })
+  assert.equal(result.duplicate, false)
+  const { id } = result.asset
+  assert.equal(id, result.asset.sha256)
+  assert.equal(result.asset.hasOriginal, true)
+  assert.equal(result.asset.hasThumb, true)
+  assert.equal(result.asset.prompt.title, '台灯')
+  assert.equal(result.asset.source.versionId, 'version-1')
+  assert.ok(Buffer.from(store.asset(id, 'original').bytes).equals(png))
+  assert.ok(Buffer.from(store.asset(id, 'thumb').bytes).equals(png))
+  const reopened = reopen()
+  assert.deepEqual(reopened.detail(id), result.asset)
+  assert.equal(reopened.list({ q: '暖色台灯' }).length, 1)
+  assert.equal(reopened.list({ source: { type: 'prompt', id: 'prompt-1', versionId: 'version-1' } }).length, 1)
+  assert.equal(reopened.list({ source: { type: 'prompt', id: 'prompt-1', versionId: 'other' } }).length, 0)
+  assert.equal(reopened.add({ name: '重复.png', original: png, thumb: png, width: 256, height: 256, signature }).duplicate, true)
+  assert.equal(reopened.list({}).length, 1)
+})
+
+test('asset library updates metadata without changing original identity and deletes it locally', async t => {
+  const { store, reopen } = await setup(t)
+  const { asset } = store.add({ name: '参考图.png', original: png, thumb: png, width: 256, height: 256, signature })
+  const updated = store.update(asset.id, { source: { type: 'generation', id: 'job-1' },
+    prompt: { promptId: 'job-1', versionId: 'current', title: '生成台灯', model: 'image-test', body: '暖光' }, tags: [' 新标签 ', '新标签'] })
+  assert.equal(updated.sha256, asset.sha256)
+  assert.deepEqual(updated.tags, ['新标签'])
+  assert.equal(updated.source.type, 'generation')
+  const reopened = reopen()
+  assert.deepEqual(reopened.detail(asset.id), updated)
+  assert.equal(reopened.remove(asset.id), true)
+  assert.equal(reopened.list({}).length, 0)
+  assert.throws(() => reopened.detail(asset.id), /找不到/)
+})
+
+test('similar asset search ranks the closest local visual signature without a network request', async t => {
+  const { store } = await setup(t)
+  const other = signature.map((value, index) => index < 64 ? 1 - value : 1 - value)
+  const first = store.add({ name: '暖色台灯.png', original: png, thumb: png, width: 256, height: 256, signature })
+  store.add({ name: '冷色风景.png', original: Buffer.concat([png, Buffer.from([1])]), thumb: png, width: 256, height: 256, signature: other })
+  const result = store.list({ signature })
+  assert.equal(result[0].id, first.asset.id)
+  assert.equal(result[0].similarity, 100)
+  assert.ok(result[0].similarity > result[1].similarity)
+  assert.equal(similarAssets([{ id: 'x', signature }], [1, 2])[0], undefined)
+})
+
+test('asset migration pack round-trips files, metadata and public presets without credentials', async t => {
+  const { store, reopen, fresh } = await setup(t)
+  const { asset } = store.add({ name: '带来源.png', original: png, thumb: png, width: 256, height: 256, signature,
+    source: { type: 'prompt', id: 'p1', versionId: 'v1' },
+    prompt: { promptId: 'p1', versionId: 'v1', title: '标题', model: 'model', body: '正文' }, tags: ['标签'] })
+  const pack = encodeAssetPack({ assets: [{ ...asset, originalBytes: png, thumbBytes: png }],
+    presets: [{ kind: 'text', name: '导入预设', protocol: 'chat', base: 'https://example.test/v1', model: 'text-model' }] })
+  const text = pack.toString('latin1')
+  assert.ok(!text.includes('encrypted') && !text.includes('credentialId') && !text.includes('apiKey'))
+  const headLength = pack.readUInt32LE(8)
+  const manifest = JSON.parse(pack.subarray(12, 12 + headLength).toString('utf8'))
+  assert.equal(Object.hasOwn(manifest.assets[0], 'originalBytes'), false)
+  assert.equal(Object.hasOwn(manifest.assets[0], 'thumbBytes'), false)
+  assert.ok(headLength < 4096, 'binary media must not be serialized into the JSON manifest')
+  assert.equal(pack.length, 12 + headLength + png.length * 2)
+  const decoded = decodeAssetPack(pack)
+  assert.equal(decoded.assets[0].name, '带来源.png')
+  assert.ok(decoded.assets[0].originalBytes.equals(png))
+  const target = fresh()
+  const result = target.importPack(pack)
+  assert.equal(result.assets, 1)
+  assert.equal(result.presets, 1)
+  assert.equal(target.detail(asset.id).prompt.title, '标题')
+  assert.equal(target.presetList()[0].name, '导入预设')
+  assert.equal(target.importPack(pack).assets, 0)
+  const imported = reopen()
+  assert.equal(imported.list({}).length, 1)
+  assert.equal(imported.detail(asset.id).prompt.title, '标题')
+  assert.equal(imported.importPack(pack).assets, 0)
+})
+
+test('asset migration rejects corrupt headers, mismatched digests, invalid metadata and trailing bytes', async () => {
+  const header = Buffer.from('PNAS')
+  assert.throws(() => decodeAssetPack(header), /不是有效/)
+  const good = encodeAssetPack({ assets: [], presets: [] })
+  assert.equal(decodeAssetPack(good).assets.length, 0)
+  assert.throws(() => decodeAssetPack(Buffer.concat([good, Buffer.from('x')])), /尾部/)
+  const broken = Buffer.from(good)
+  broken.writeUInt32LE(999999, 8)
+  assert.throws(() => decodeAssetPack(broken), /包头/)
+  const bad = encodeAssetPack({ assets: [{ id: 'a'.repeat(64), sha256: 'a'.repeat(64), name: 'bad', kind: 'image',
+    mime: 'image/png', ext: 'png', size: png.length, width: 10, height: 10, createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z', origin: '', tags: [], source: null, prompt: null, signature: null,
+    hasOriginal: true, hasThumb: false, originalBytes: png }], presets: [] })
+  assert.throws(() => decodeAssetPack(bad), /校验失败/)
+})
+
+test('asset migration rejects corrupt thumbnails and rolls back both stores when a preset cannot be saved', async t => {
+  const { file } = await setup(t)
+  const rollbackFile = join(dirname(file), 'rollback-source.sqlite')
+  const source = assets(rollbackFile)
+  const { asset } = source.add({ name: '缩略图.png', original: png, thumb: png, width: 256, height: 256, signature })
+  const good = encodeAssetPack({ assets: [{ ...asset, originalBytes: png, thumbBytes: png }], presets: [] })
+  const corrupt = Buffer.from(good)
+  corrupt[corrupt.length - 10] ^= 0xff
+  assert.throws(() => decodeAssetPack(corrupt), /缩略图数据损坏/)
+
+  const pack = encodeAssetPack({ assets: [{ ...asset, originalBytes: png, thumbBytes: png }], presets: [
+    { kind: 'text', name: '回滚预设', protocol: 'chat', base: 'https://example.test/v1', model: 'text-model' },
+  ] })
+  let modelWrites = 0
+  const failing = {
+    importPreset() { modelWrites++; throw new Error('synthetic model store failure') },
+    removePreset() { throw new Error('remove must not be called before a write') },
+  }
+  assert.throws(() => source.importPack(pack, failing), /模型预设无法导入/)
+  assert.equal(modelWrites, 1)
+  assert.equal(source.list({}).length, 1, 'the existing asset stays')
+  assert.equal(source.presetList().length, 0, 'new local migration presets must roll back')
+  const locallyNamed = encodeAssetPack({ assets: [], presets: [
+    { kind: 'text', name: '先到先得', protocol: 'chat', base: 'https://example.test/v1', model: 'first-model' },
+  ] })
+  assert.equal(source.importPack(locallyNamed).presets, 1)
+  const duplicateNamed = encodeAssetPack({ assets: [], presets: [
+    { kind: 'text', name: '先到先得', protocol: 'chat', base: 'https://example.test/v1', model: 'second-model' },
+  ] })
+  assert.equal(source.importPack(duplicateNamed, failing).presets, 0)
+  assert.equal(source.presetList()[0].model, 'first-model')
+  const target = assets(join(dirname(file), 'rollback-target.sqlite'))
+  const aiFile = join(dirname(file), 'rollback-ai.sqlite')
+  const { generation } = await import('../desktop/generation.mjs')
+  const vault = { isEncryptionAvailable: () => true, encryptString: () => Buffer.from('x'), decryptString: () => '' }
+  const ai = generation(aiFile, vault, () => {})
+  assert.equal(target.importPack(pack, ai).assets, 1)
+  assert.equal(ai.presets().length, 1)
+  assert.equal(target.importPack(pack).assets, 0)
+  assert.equal(ai.presets().length, 1)
+  target.close()
+  source.close()
+  ai.close()
+})
+
+test('asset export strips internal preset fields and handles media larger than the manifest limit', async t => {
+  const { store, file } = await setup(t)
+  const { DatabaseSync } = await import('node:sqlite')
+  const direct = new DatabaseSync(file)
+  direct.prepare('INSERT INTO presets(id,kind,name,value) VALUES(?,?,?,?)').run('dirty-preset', 'text', '本机预设',
+    JSON.stringify({ kind: 'text', name: '本机预设', protocol: 'chat', base: 'https://example.test/v1', model: 'm',
+      encrypted: 'synthetic-ciphertext', credentialId: 'synthetic-credential', hasKey: true }))
+  direct.close()
+  const exported = store.exportPack()
+  const exportedText = exported.toString('latin1')
+  assert.ok(!exportedText.includes('synthetic-ciphertext') && !exportedText.includes('synthetic-credential') && !exportedText.includes('hasKey'))
+  const headLength = exported.readUInt32LE(8)
+  const manifest = JSON.parse(exported.subarray(12, 12 + headLength).toString('utf8'))
+  assert.deepEqual(manifest.presets[0], { kind: 'text', name: '本机预设', protocol: 'chat', base: 'https://example.test/v1', model: 'm' })
+
+  // A valid PNG larger than the 2 MB manifest ceiling must still export and
+  // import because the media bytes belong after the JSON header.
+  const { deflateSync } = await import('node:zlib')
+  const width = 1200, height = 1200
+  const rows = Buffer.alloc((width * 4 + 1) * height)
+  const noise = randomBytes(width * height * 4)
+  for (let y = 0; y < height; y++) {
+    rows[y * (width * 4 + 1)] = 0
+    noise.copy(rows, y * (width * 4 + 1) + 1, y * width * 4, (y + 1) * width * 4)
+  }
+  const { crc32 } = await import('node:zlib')
+  const chunk = (type, data) => {
+    const out = Buffer.alloc(12 + data.length)
+    out.writeUInt32BE(data.length, 0)
+    out.write(type, 4, 'ascii')
+    data.copy(out, 8)
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length)
+    return out
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8
+  ihdr[9] = 6
+  const large = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
+  assert.ok(large.length > 2 * 1024 * 1024)
+  const added = store.add({ name: 'large.png', original: large, thumb: png, width: 256, height: 256, signature })
+  const pack = store.exportPack()
+  const largeHead = pack.readUInt32LE(8)
+  assert.ok(largeHead < 8192)
+  assert.equal(pack.length, 12 + largeHead + large.length + png.length + exported.length - 12 - headLength)
+  const decoded = decodeAssetPack(pack)
+  assert.ok(decoded.assets.find(item => item.id === added.asset.id).originalBytes.equals(large))
+  const targetFile = join(dirname(file), 'large-target.sqlite')
+  const target = assets(targetFile)
+  assert.equal(target.importPack(pack).assets, 1)
+  assert.ok(Buffer.from(target.asset(added.asset.id, 'original').bytes).equals(large))
+  target.close()
+})
+
+test('migration presets reject non-HTTPS, credential-bearing and mismatched provider metadata', async t => {
+  const { store } = await setup(t)
+  const presets = [
+    { kind: 'text', name: '明文地址', protocol: 'chat', base: 'http://example.test/v1', model: 'text-model' },
+    { kind: 'text', name: '带账号地址', protocol: 'chat', base: 'https://user:pass@example.test/v1', model: 'text-model' },
+    { kind: 'image', name: '错误协议', protocol: 'chat', base: 'https://example.test/v1', model: 'image-model' },
+  ]
+  assert.throws(() => encodeAssetPack({ assets: [], presets: presets.slice(2) }), /无效的模型预设/)
+  const { generation } = await import('../desktop/generation.mjs')
+  const aiFile = join(tmpdir(), 'promptnest-invalid-preset-' + randomUUID() + '.sqlite')
+  const vault = { isEncryptionAvailable: () => true, encryptString: () => Buffer.from('x'), decryptString: () => '' }
+  const ai = generation(aiFile, vault, () => {})
+  t.after(async () => { ai.close(); await rm(aiFile, { force: true }) })
+  for (const preset of presets.slice(0, 2)) assert.throws(() => ai.importPreset(preset), /HTTPS|账号|完整/)
+  assert.deepEqual(ai.presets(), [])
+})
+
+test('asset library accepts only image/video media and bounded metadata', async t => {
+  const { store } = await setup(t)
+  assert.throws(() => store.add({ name: 'bad.bin', original: Buffer.alloc(32, 7), thumb: png, width: 10, height: 10, signature }), /仅支持/)
+  assert.throws(() => store.add({ name: 'x.png', original: png, thumb: Buffer.from('bad'), width: 10, height: 10, signature }), /缩略图/)
+  assert.throws(() => store.add({ name: 'x.png', original: png, thumb: png, width: 10, height: 10, signature, tags: ['\n'] }), /元数据/)
+})
+
+test('migration presets contain only public connection fields and require a local credential before use', async t => {
+  const { store } = await setup(t)
+  const secret = randomBytes(32).toString('hex')
+  const result = store.add({ name: 'imported.png', original: png, thumb: png, width: 256, height: 256, signature })
+  const pack = encodeAssetPack({ assets: [{ ...result.asset, originalBytes: png, thumbBytes: png }], presets: [
+    { kind: 'text', name: '迁移文字', protocol: 'chat', base: 'https://example.test/v1', model: 'text-model' },
+    { kind: 'image', name: '迁移图片', protocol: 'agnesImage', base: 'https://apihub.agnes-ai.com/v1', model: 'agnes-image-2.5-flash', site: 'com' },
+  ] })
+  assert.ok(!pack.toString('latin1').includes(secret))
+  assert.ok(!pack.toString('latin1').includes('encrypted'))
+  const { generation } = await import('../desktop/generation.mjs')
+  const aiFile = join(tmpdir(), 'promptnest-import-' + randomUUID() + '.sqlite')
+  const entries = new Map()
+  const vault = { isEncryptionAvailable: () => true, encryptString: value => {
+    const handle = randomUUID(); entries.set(handle, value); return Buffer.from(handle)
+  }, decryptString: bytes => entries.get(bytes.toString()) }
+  const ai = generation(aiFile, vault, () => {})
+  t.after(async () => { ai.close(); await rm(aiFile, { force: true }) })
+  const imported = store.importPack(pack, ai)
+  assert.equal(imported.presets, 2)
+  assert.equal(imported.missingCredentials.length, 2)
+  const presets = ai.presets()
+  assert.equal(presets.length, 2)
+  for (const preset of presets) {
+    assert.equal(preset.hasKey, false)
+    assert.equal(Object.hasOwn(preset, 'encrypted'), false)
+    assert.equal(Object.hasOwn(preset, 'credentialId'), false)
+  }
+  assert.deepEqual(ai.configList(), {})
+  assert.equal(ai.history().length, 0)
+  const textPreset = presets.find(preset => preset.kind === 'text')
+  const imagePreset = presets.find(preset => preset.kind === 'image')
+  assert.throws(() => ai.usePreset(textPreset.id), /本机 API 密钥/)
+  assert.throws(() => ai.usePreset(imagePreset.id), /本机 API 密钥/)
+  assert.deepEqual(ai.configList(), {})
+
+  const supplied = randomBytes(32).toString('hex')
+  const saved = ai.savePreset({ kind: 'text', protocol: 'chat', base: 'https://example.test/v1', model: 'text-model',
+    key: supplied, presetId: textPreset.id, presetName: '迁移文字' }).text
+  assert.equal(saved.presetId, textPreset.id)
+  const repaired = ai.presets().find(preset => preset.id === textPreset.id)
+  assert.equal(repaired.hasKey, true)
+  assert.equal(Object.hasOwn(repaired, 'encrypted'), false)
+  assert.equal(Object.hasOwn(repaired, 'credentialId'), false)
+  const exported = ai.exportPresets()
+  const exportedText = JSON.stringify(exported)
+  assert.equal(exportedText.includes(supplied), false)
+  assert.equal(exportedText.includes('encrypted'), false)
+  assert.equal(exportedText.includes('credentialId'), false)
+  assert.equal(exportedText.includes('hasKey'), false)
+  assert.deepEqual(exported.find(preset => preset.name === '迁移文字'), {
+    kind: 'text', name: '迁移文字', protocol: 'chat', base: 'https://example.test/v1', model: 'text-model',
+  })
+  assert.doesNotThrow(() => ai.usePreset(textPreset.id))
+
+  const localPreset = ai.importPreset({ kind: 'text', name: '本机免密', protocol: 'chat',
+    base: 'http://127.0.0.1:3456/v1', model: 'local-model' })
+  assert.equal(localPreset.needsCredential, true)
+  assert.doesNotThrow(() => ai.usePreset(localPreset.id))
+  assert.equal(ai.configList().text.base, 'http://127.0.0.1:3456/v1')
+})
+
+test('asset pack export combines model presets by public kind and name without leaking credentials', async t => {
+  const { store } = await setup(t)
+  const secret = randomBytes(32).toString('hex')
+  store.importPack(encodeAssetPack({ assets: [], presets: [
+    { kind: 'text', name: '重复预设', protocol: 'chat', base: 'https://old.example/v1', model: 'old' },
+  ] }))
+  const exported = store.exportPack([
+    { kind: 'text', name: '重复预设', protocol: 'chat', base: 'https://new.example/v1', model: 'new' },
+    { kind: 'image', name: '产品生图', protocol: 'images', base: 'https://image.example/v1', model: 'image-model' },
+  ])
+  const text = exported.toString('latin1')
+  assert.equal(text.includes(secret), false)
+  assert.equal(text.includes('encrypted'), false)
+  assert.equal(text.includes('credentialId'), false)
+  assert.equal(text.includes('hasKey'), false)
+  const decoded = decodeAssetPack(exported)
+  assert.equal(decoded.presets.length, 2)
+  assert.equal(decoded.presets.find(preset => preset.kind === 'text').base, 'https://new.example/v1')
+  assert.equal(decoded.presets.find(preset => preset.kind === 'image').model, 'image-model')
+})

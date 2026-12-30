@@ -42,4 +42,16 @@ contextBridge.exposeInMainWorld('nest', {
     ipcRenderer.on('library:snapshot', listener)
     return () => ipcRenderer.removeListener('library:snapshot', listener)
   },
+  assets: {
+    list: query => ipcRenderer.invoke('assets:list', query),
+    detail: id => ipcRenderer.invoke('assets:detail', id),
+    add: input => ipcRenderer.invoke('assets:add', input),
+    update: (id, patch) => ipcRenderer.invoke('assets:update', id, patch),
+    remove: id => ipcRenderer.invoke('assets:remove', id),
+    file: (id, variant) => ipcRenderer.invoke('assets:asset', id, variant),
+    exportFile: (id, variant) => ipcRenderer.invoke('assets:export-file', id, variant),
+    exportPack: () => ipcRenderer.invoke('assets:export'),
+    importPack: () => ipcRenderer.invoke('assets:import'),
+    presets: () => ipcRenderer.invoke('assets:presetList'),
+  },
 })

@@ -21,7 +21,8 @@ try {
   const files = listPackage(asar).map(name => normalize(name.slice(1))).filter(name => !statFile(asar, name).files)
   assert.ok(files.includes(normalize('src/shot-schema.mjs')))
   assert.ok(files.includes(normalize('desktop/webdav.mjs')))
-  for (const file of ['desktop/generation.mjs', 'desktop/inference.mjs', 'desktop/relay.mjs', 'src/providers.mjs', 'src/agnes.mjs']) {
+  for (const file of ['desktop/generation.mjs', 'desktop/inference.mjs', 'desktop/relay.mjs', 'desktop/assets.mjs',
+    'src/providers.mjs', 'src/agnes.mjs']) {
     assert.ok(files.includes(normalize(file)), file)
   }
   assert.ok(!files.some(name => name.startsWith(normalize('tests/')) || /\.(sqlite|py|pem|key)$|relay-config|\.local\.json/i.test(name)))

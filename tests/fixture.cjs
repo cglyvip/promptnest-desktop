@@ -6,7 +6,14 @@ const { writeFileSync } = require('node:fs')
 const root = app.commandLine.getSwitchValue('user-data-dir')
 clipboard.writeText = text => writeFileSync(join(root, 'clipboard.txt'), text)
 dialog.showSaveDialog = async (_win, options) => ({ canceled: false, filePath: join(root, 'export.' + options.filters[0].extensions[0]) })
-dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [process.env.PROMPTNEST_TEST_DRIVE || join(root, 'drive')] })
+let openCalls = 0
+dialog.showOpenDialog = async (_win, options) => {
+  if (process.env.PROMPTNEST_TEST_ASSET_PACK && options?.filters?.some(filter => filter.extensions?.includes('pnas'))) {
+    return { canceled: false, filePaths: [process.env.PROMPTNEST_TEST_ASSET_PACK] }
+  }
+  openCalls++
+  return { canceled: false, filePaths: [process.env.PROMPTNEST_TEST_DRIVE || join(root, 'drive')] }
+}
 
 // Test only: send the client's actual HTTP request over a local named pipe.
 // No network endpoint or fixture code is shipped in the Windows builds.

@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { api, errorText } from './bridge.mjs'
 import { Modal, Notice, formatDate } from './ui.jsx'
+import { inspectAssetFile } from './asset-client.mjs'
 import { ROLES, blankContent, savePrompt } from './domain.mjs'
 import { RATIOS } from './shot-schema.mjs'
 import { kinds, mediaTypes, endpoint, providers } from './providers.mjs'
@@ -167,7 +168,7 @@ function HistoryList({ rows, offset, page, select }) {
   </div>
 }
 
-function Result({ job, file, usePrompt, apply, action, archive, saved, busy, studio, converse, understand, editImage }) {
+function Result({ job, file, usePrompt, apply, action, archive, saved, busy, studio, converse, understand, editImage, saveAsset, assetSaved }) {
   const url = useObjectUrl(file)
   const [extract, setExtract] = useState(false)
   const [decode, setDecode] = useState('')
@@ -204,6 +205,7 @@ function Result({ job, file, usePrompt, apply, action, archive, saved, busy, stu
     <Notice error={decode}/>
     {file && <div className="ai-actions">
       <button className="btn small" disabled={busy} onClick={() => action(async () => await api.ai.export(job.id) && '已导出原文件')}><Download size={15}/>导出 {job.ext.toUpperCase()}</button>
+      {api.assets && <button className="btn small" disabled={busy || assetSaved} onClick={() => action(() => saveAsset())}><Save size={15}/>{assetSaved ? '已存入素材库' : '存入素材库'}</button>}
       {kind === 'image' ? <>
         <button className="btn small" disabled={busy} onClick={() => understand(file)}><ScanEye size={15}/>理解这张图片</button>
         <button className="btn small" disabled={busy} onClick={() => editImage(file)}>继续改图</button>
@@ -247,6 +249,7 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
   const [remove, setRemove] = useState(false)
   const [replace, setReplace] = useState(null)
   const [saved, setSaved] = useState([])
+  const [assetSaved, setAssetSaved] = useState([])
   const sending = useRef(false)
   const set = patch => { change(prev => ({ ...prev, ...patch })); setError('') }
   const config = configs[form.kind]
@@ -254,6 +257,7 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
   const first = form.kind !== 'text' && form.useFirst
   const last = isVideo && form.useLast
   const [relay, setRelay] = useState(null)
+  const [imported, setImported] = useState(null)
   const draft = config?.protocol === 'agnes' ? flashDraft(form, frames) : null
   const textReady = form.kind !== 'text' || (!form.missingAttachments.length &&
     (!form.messages || form.messages.every(message => message.content.trim())))
@@ -462,6 +466,17 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
       return '已新增文本提示词'
     })
   }
+  async function saveAsset() {
+    if (!job || !file || job.state !== 'done') throw new Error('仅完成的作品可存入素材库。')
+    const media = await inspectAssetFile(file)
+    const promptText = job.request.messages?.map(message => message.content).join('\n\n') || job.request.prompt || ''
+    const result = await api.assets.add({ name: (job.title || '生成作品').slice(0, 120) + '.' + job.ext, original: media.original,
+      thumb: media.thumb, width: media.width, height: media.height, signature: media.signature, mime: media.mime, origin: 'AI 生成',
+      source: { type: 'generation', id: job.id },
+      prompt: promptText ? { promptId: 'generation-' + job.id, versionId: 'current', title: job.title, model: job.model, body: promptText } : null })
+    setAssetSaved(previous => [...new Set([...previous, job.id])])
+    return result.duplicate ? '素材库已有相同原文件' : '已保存到创作素材'
+  }
   function apply(key, value, confirmed = false) {
     if (!confirmed && key !== 'next' && studio[key]) { setReplace({ key, value }); return }
     action(async () => {
@@ -506,9 +521,9 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
       clearMissing={() => set({ missingAttachments: [], attachments: [] })} configure={() => setSetting(form.kind)}
       notices={form.source === seed.source ? seed.notices : null}/>}
     {history && <HistoryList rows={rows} offset={offset} page={setOffset} select={value => view('result', value)}/>}
-    {job && <Result key={job.id} {...{ job, file, usePrompt, action, archive, apply, busy, studio, converse, understand, editImage }} saved={saved.includes(job.id)}/>}
+    {job && <Result key={job.id} {...{ job, file, usePrompt, action, archive, apply, busy, studio, converse, understand, editImage, saveAsset }} saved={saved.includes(job.id)} assetSaved={assetSaved.includes(job.id)}/>}
     {relay && draft?.spec?.localCount > 0 && <RelayConfirm relay={relay} count={draft.spec.localCount} submit={() => submit(relay)} cancel={() => setRelay(null)}/>}
-    {setting && <ModelSettings configs={configs} initialKind={setting} onChange={changedConfigs} close={() => setSetting('')}/>}
+    {setting && <ModelSettings configs={configs} initialKind={setting} imported={imported} onChange={changedConfigs} close={() => { setSetting(''); setImported(null) }}/>}
     {(remove || replace) && <Modal title={remove ? '删除本机生成记录' : '替换已有参考帧'} onClose={() => { setRemove(false); setReplace(null) }}
       footer={<div className="buttons"><button className="btn" onClick={() => { setRemove(false); setReplace(null) }}>取消</button>
         <button className="btn danger" disabled={busy} onClick={() => {

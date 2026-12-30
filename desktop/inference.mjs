@@ -33,7 +33,7 @@ export function mediaExtension(value, audio) {
   if (header.toString('ascii', 0, 3) === 'ID3' || header[0] === 255 && (header[1] & 0xe6) === 0xe2) return 'mp3'
   throw new ModelError('本机参考音频仅支持 WAV 或 MP3。')
 }
-export function profile(input, saved, vault) {
+export function profile(input, saved, vault, connectionOnly = false) {
   const { protocol, kind } = input
   check(Object.hasOwn(providers, protocol) && providers[protocol].kind === kind, '请选择对应的接口协议。')
   const original = String(input.base ?? '').trim()
@@ -60,6 +60,7 @@ export function profile(input, saved, vault) {
   } else if (kind === 'video') {
     check(model !== flash.model || base !== flash.base, '请为该模型选择 Agnes Video 2.5 Flash 协议。')
   }
+  if (connectionOnly) return { kind, protocol, base, path, model, ...(input.site ? { site: input.site } : {}) }
   const key = input.key?.trim()
   let encrypted
   if (input.anonymous) {
@@ -71,6 +72,11 @@ export function profile(input, saved, vault) {
     encrypted = saved.encrypted
   }
   return { kind, protocol, base, path, model, encrypted, ...(input.site ? { site: input.site } : {}) }
+}
+
+export function publicConnection(input) {
+  const { kind, protocol, base, path, model, site } = profile(input, null, {}, true)
+  return { kind, protocol, base, model, ...(path ? { path } : {}), ...(site ? { site } : {}) }
 }
 
 export function encryptKey(value, vault) {
