@@ -43,6 +43,7 @@
 - `checkStructured` 的错误消息只列前 3 处字段路径（`$.title` 等），不要把模型回复原文写进错误或日志。回复若含密钥会被现有反射检查先拦下（非 terminal 的 unknown），不要把它当作结构化校验失败。
 - `prepare` 的 schema 校验只对 `kind === 'text'` 生效；图片/视频传 schema 会被忽略（界面也不显示该选项）。界面只在 `form.structured === true` 时才解析 `schemaText`，空文本框点确认会报「JSON Schema 不是有效的 JSON」。
 - 流式 + 结构化同时勾选：`api.stream` 逐段 onDelta 原文，完成后 `checkStructured`；不合法 → `failed` 并保留已收文字（不是 unknown）。`stream` 与 `schema` 在 `request` 中独立保存、互不派生。
+- 0.12.0 功能与本文档提交 `21871be`（已推送至 origin/main，`21871bea7cfcc3bffa5f5f2c8e973ccd68281972`）。
 - 打包排雷：`package:win` 需先把 `E:\AI-code\DevEco Studio\tools\node` 加入 PATH；本次 `npm.cmd` 不在默认 PATH（node 在 codex runtime 里）。PowerShell 写入中文文档要用 `[IO.File]::WriteAllText(..., UTF8Encoding($false))` 保持 LF，否则 git diff 全文件。
 - 单元测试数量基线：0.12.0 为 164（0.11.0 的 146 + 4 json-schema + 11 inference + 3 generation）。`tests/generation.test.mjs` 的 mock fetch 返回普通对象会使 `response.ok` undefined（HTTP undefined），必须 push `Response.json(...)`。
 - 模型配置/密钥/生成记录（含 schema 与 structured 标记）仍只在 `generation.sqlite`，不进入提示词同步、JSON 备份或 `.pnas` 迁移包；schema 是用户输入的公开结构，无凭据。
