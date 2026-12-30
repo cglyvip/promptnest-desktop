@@ -26,11 +26,11 @@
 - `PROMPTNEST_PACKAGE=release/win-unpacked/PromptNest.exe`：`test:reuse` 7 组 PASS（`0.9.1-reuse-package.log`，含 OS 级快捷键断言）；`test:desktop`、`test:studio`、`test:models`、`test:assets`、`test:workflow`、`test:layout` 全部 exit=0 PASS。
 - `npm run test:release`：通过（`test-results/0.9.1-release.log`）：app.asar 两份运行清单及 30 个文件匹配源码和构建产物；Portable/Setup 0.9.1 各 22 个解包文件逐字节匹配运行版；文件集合与提权辅助程序一致。
 - 产物：`release/PromptNest-Setup-0.9.1-x64.exe`（SHA-256 `ba62d3af6da491ef94e4961166573f90b4644d0210200eb973af1453ce6b314f`）与 `release/PromptNest-Portable-0.9.1-x64.exe`（SHA-256 `d2dea61ac155d64d3fdf5eda7afab7791b8ab4d5e456d2da6d86949ed5393d86`），校验文件 `release/SHA256SUMS-0.9.1.txt`；旧 0.7.x / 0.8.0 / 0.9.0 包保留。测试日志与发行物未纳入 Git。
-- 0.9.1 修改尚未提交/推送（见下一步）；接手时先核对 git 状态与远端。
+- 0.9.1 修改已提交并推送：`3cffc837c876a6c813a9fb5bf383925385f8ed6b`（提交「修复快速调用快捷键切页与托盘复制提示」）；本地 `HEAD` 与 `origin/main` 一致。接手时仍先用 `git status --short --branch` 与 `git ls-remote origin refs/heads/main` 实时核对。
 
 ## 未完成事项与下一步第一条指令
 
-1. 先执行 `git status --short --branch` 与 `git ls-remote origin refs/heads/main` 实时核对远端；把本轮 0.9.1 的改动（desktop/preload.cjs、src/main.jsx、src/QuickCall.jsx、tests/os-hotkey.mjs、tests/reuse-desktop.mjs、package*.json、README.md、PLAN.md、HANDOFF.md）提交并推送到 GitHub，再核对新提交哈希与远端一致。
+1. 0.9.1 已实现、验证、打包并推送（`3cffc83`）。继续时先执行 `git status --short --branch` 与 `git ls-remote origin refs/heads/main` 实时核对远端，确认无未提交改动后，从「下一阶段」的规划方向中选一项推进。
 2. 之后可继续 PLAN「下一阶段」的其余方向（跨设备真实云盘/HTTPS、模型协议扩展、素材检索增强）；均为规划，未实施。
 3. 仍未验证：真实服务商模型效果、额度、费用、公网兼容性、真实云盘/WebDAV 服务及跨电脑迁移；不要把真实密钥写入代码、测试、日志或交接。
 
