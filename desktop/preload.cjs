@@ -4,6 +4,10 @@ contextBridge.exposeInMainWorld('nest', {
   ai: {
     relayInfo: () => ipcRenderer.invoke('models:relayInfo'),
     profiles: () => ipcRenderer.invoke('models:configList'),
+    presets: () => ipcRenderer.invoke('models:presets'),
+    savePreset: input => ipcRenderer.invoke('models:savePreset', input),
+    usePreset: id => ipcRenderer.invoke('models:usePreset', id),
+    removePreset: id => ipcRenderer.invoke('models:removePreset', id),
     credentials: () => ipcRenderer.invoke('models:credentials'),
     addCredential: input => ipcRenderer.invoke('models:addCredential', input),
     removeCredential: id => ipcRenderer.invoke('models:removeCredential', id),

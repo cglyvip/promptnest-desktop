@@ -53,6 +53,7 @@ async function launch() {
     })
   }
   for (const action of ['configList', 'relayInfo', 'credentials', 'addCredential', 'removeCredential',
+    'presets', 'savePreset', 'usePreset', 'removePreset',
     'save', 'clear', 'models', 'submit', 'history', 'detail', 'asset', 'stop', 'resume', 'remove']) {
     handle('models:' + action, (...args) => localModels()[action](...args))
   }

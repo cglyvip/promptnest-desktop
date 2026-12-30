@@ -243,3 +243,45 @@ for (const op of ['error', 'stop', 'restart']) test('Agnes relay ' + op + ' befo
   assert.doesNotMatch(job.error, /private/)
   assert.deepEqual(calls, [])
 })
+
+test('Visual text jobs send their original user-turn images without persisting image bytes across restart', async t => {
+  const { ai, key, file, replies, bodies, restart, settled } = await setup(t)
+  const picture = await readFile(new URL('../src/mark.png', import.meta.url))
+  const { text: config } = ai.save({ kind: 'text', protocol: 'chat', base: 'https://text.test/v1', model: 'vision-test', key })
+  replies.push(Response.json({ choices: [{ message: { content: '图片中的文字已识别。' }, finish_reason: 'stop' }] }))
+  const messages = [{ role: 'system', content: '请准确识别。' }, { role: 'user', content: '分析这张图片。' },
+    { role: 'assistant', content: '这是一张参考图。' }, { role: 'user', content: '请提取图中文字。' }]
+  const id = ai.submit({ kind: 'text', revision: config.revision, messages,
+    attachments: [{ name: '参考图.png', bytes: picture, messageIndex: 1 }], maxTokens: 1024 })
+  const job = await settled(id)
+  assert.equal(job.state, 'done')
+  assert.equal(job.text, '图片中的文字已识别。')
+  assert.equal(bodies[0].messages[1].content[1].image_url.url, 'data:image/png;base64,' + picture.toString('base64'))
+  assert.equal(bodies[0].messages[3].content, messages[3].content)
+  assert.equal(job.request.attachments[0].messageIndex, 1)
+  assert.equal(job.request.attachments[0].name, '参考图.png')
+  assert.ok(!JSON.stringify(job).includes('data:image') && !JSON.stringify(job).includes(key))
+  const reopened = restart()
+  assert.deepEqual(reopened.detail(id), job)
+  const disk = await readFile(file)
+  assert.ok(!disk.includes(picture) && !disk.includes(picture.toString('base64')))
+})
+
+test('Named model changes invalidate old confirmations and cannot mutate an active generation', async t => {
+  const { ai, key, replies, settled } = await setup(t)
+  const text = { kind: 'text', protocol: 'chat', base: 'https://text.test/v1', model: 'plain-test', key }
+  const first = ai.savePreset({ ...text, presetName: '日常文字' }).text
+  const second = ai.savePreset({ ...text, model: 'vision-test', presetName: '图片理解' }).text
+  assert.throws(() => ai.submit({ kind: 'text', revision: first.revision, prompt: '请求' }), /配置已变化/)
+  const current = ai.usePreset(first.presetId).text
+  assert.notEqual(current.revision, first.revision)
+  replies.push(pending)
+  const id = ai.submit({ kind: 'text', revision: current.revision, prompt: '正在生成的请求' })
+  assert.throws(() => ai.usePreset(second.presetId), /正在处理/)
+  assert.throws(() => ai.savePreset({ ...text, presetName: '其他' }), /正在处理/)
+  assert.throws(() => ai.removePreset(first.presetId), /正在处理/)
+  ai.stop(id)
+  await settled(id)
+  assert.equal(ai.usePreset(second.presetId).text.model, 'vision-test')
+  assert.ok(!JSON.stringify(ai.presets()).includes(key) && !JSON.stringify(ai.configList()).includes('encrypted'))
+})

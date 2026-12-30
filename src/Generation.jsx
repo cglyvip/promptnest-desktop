@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
   ArrowRight, Settings2, Sparkles, History, Download, Copy, Play, Pause,
-  Plus, ArrowLeft, Trash2, RefreshCw, Save, Film, TriangleAlert, ScanLine,
+  Plus, ArrowLeft, Trash2, RefreshCw, Save, Film, TriangleAlert, ScanLine, MessageSquare, ScanEye,
 } from 'lucide-react'
 import { api, errorText } from './bridge.mjs'
 import { Modal, Notice, formatDate } from './ui.jsx'
@@ -12,6 +12,7 @@ import { Extract, readFrame, imageFrame, useObjectUrl } from './frames.jsx'
 import { icons, KindTabs, ModelSettings } from './ModelSettings.jsx'
 import { flash } from './agnes.mjs'
 import { flashDraft, flashSubmission, FlashFields, FlashBill, RelayConfirm } from './Agnes.jsx'
+import { TextEditor, VisionAttachments, visionImage } from './Vision.jsx'
 import './generation.css'
 
 const states = { uploading: '中转中', sending: '提交中', running: '生成中', paused: '已暂停', unknown: '结果待核实', done: '已完成', failed: '未成功' }
@@ -19,14 +20,23 @@ const running = job => ['uploading', 'sending', 'running'].includes(job.state)
 const labels = { text: '生成文本', image: '生成图片', video: '生成视频' }
 const charges = { text: '按输入与输出用量等计费', image: '按图片数量、尺寸或用量等计费', video: '按视频时长、分辨率或用量等计费' }
 const asText = request => request.messages?.map(m => '[' + ROLES[m.role] + ']\n' + m.content).join('\n\n') ?? request.prompt
+function imageSize(value, protocol) {
+  const size = String(value || '').trim()
+  if (!protocol) return size
+  if (protocol === 'agnesImage') return ['1K', '2K', '3K', '4K'].includes(size.toUpperCase()) ? size.toUpperCase() : ''
+  return /^\d{2,5}x\d{2,5}$/i.test(size) ? size.toLowerCase() : ''
+}
 const params = spec => [flash.modes[spec.mode], spec.imageCount && spec.imageCount + ' 张图',
   spec.audioCount && spec.audioCount + ' 段音频', spec.localCount && spec.localCount + ' 个中转文件',
+  spec.attachments?.length && spec.attachments.length + ' 张理解图片',
+  spec.temperature != null && '温度 ' + spec.temperature, spec.maxTokens && '最多 ' + spec.maxTokens + ' tokens',
   spec.seed != null && '种子 ' + spec.seed, spec.size, spec.ratio, spec.seconds && spec.seconds + ' 秒', spec.first && '首帧', spec.last && '尾帧'].filter(Boolean).join(' · ')
 function init(seed) {
   return {
     title: seed.title, source: seed.source,
     kind: seed.kind || 'text', prompt: seed.prompt || '', messages: seed.messages || null, size: '', seconds: seed.seconds || '',
     ratio: seed.ratio || '',
+    attachments: seed.attachments || [], missingAttachments: [], systemPrompt: '', temperature: '', maxTokens: '',
     useFirst: !!seed.first && seed.kind !== 'text', useLast: !!seed.last && seed.kind === 'video',
   }
 }
@@ -56,7 +66,8 @@ async function loadPNG(file) {
   } finally { bitmap.close() }
 }
 
-function Request({ form, set, choose, configs, configure, frames, selectFrame, notices, busy, draft, selectAsset }) {
+function Request({ form, set, choose, configs, configure, frames, selectFrame, notices, busy, draft, selectAsset,
+  presets, switchPreset, addVision, removeVision, clearMissing, setQuestion }) {
   const editor = useRef(null)
   function insert(token) {
     const node = editor.current
@@ -75,6 +86,7 @@ function Request({ form, set, choose, configs, configure, frames, selectFrame, n
   const first = kind !== 'text' && form.useFirst
   const last = isVideo && form.useLast
   const template = /{{[^{}\n]+}}|【待填写/.test(asText(form))
+  const options = presets.filter(item => item.kind === kind)
   function frame(key, flag, label) {
     return <FrameChoice label={label} value={frames[key]} enabled={form[flag]} set={value => set({ [flag]: value })}
       update={file => selectFrame(key, file)}/>
@@ -87,7 +99,10 @@ function Request({ form, set, choose, configs, configure, frames, selectFrame, n
         <><strong>尚未设置{kinds[kind]}接口</strong><small>先填写服务地址、模型 ID 和密钥，再提交生成。</small></>}</div>
       <button className="btn small" disabled={busy} onClick={configure}><Settings2 size={15}/>接口设置</button>
     </div>
-    {messages ? messages.map((message, index) => <label key={index} className="field">{ROLES[message.role]}
+    {options.length > 0 && <label className="field">模型配置<select aria-label="切换模型配置" disabled={busy} value={config?.presetId || ''}
+      onChange={event => switchPreset(event.target.value)}><option value="" disabled>选择已保存的模型配置</option>
+      {options.map(item => <option key={item.id} value={item.id}>{item.name} · {item.model}</option>)}</select></label>}
+    {kind === 'text' ? <TextEditor {...{ form, set }}/> : messages ? messages.map((message, index) => <label key={index} className="field">{ROLES[message.role]}
       <textarea value={message.content} rows={3} aria-label={ROLES[message.role] + ' 消息 ' + (index + 1)} onChange={e =>
         set({ messages: messages.map((m, i) => i === index ? { ...m, content: e.target.value } : m) })}/></label>) :
       <label className="field">发送内容<textarea ref={editor} rows={draft ? 4 : 6} aria-label="发送内容" value={prompt} maxLength={120000}
@@ -95,6 +110,16 @@ function Request({ form, set, choose, configs, configure, frames, selectFrame, n
         onChange={e => set({ prompt: e.target.value })}/></label>}
     {template && <p className="ai-warning">还有未替换的占位符，请编辑上方内容。</p>}
     {form.reloaded && <p className="ai-warning">已载入历史文字和参数，使用当前接口。{form.needsFrames && (form.flashMode ? '请重新添加原请求素材。' : '原请求含图片，请重新选择要发送的帧。')}确认生成将提交新请求，可能再次计费。</p>}
+    {kind === 'text' && <>
+      <VisionAttachments items={form.attachments} missing={form.missingAttachments} add={addVision} remove={removeVision}
+        {...{ clearMissing, setQuestion, busy }}/>
+      <details className="ai-text-options"><summary>文字生成参数（可选）</summary><div className="ai-params">
+        <label className="field">随机程度<input type="number" aria-label="文字温度" min="0" max={config?.protocol === 'anthropic' ? '1' : '2'} step="0.1"
+          value={form.temperature} placeholder="按模型默认" onChange={event => set({ temperature: event.target.value })}/></label>
+        <label className="field">输出上限（tokens）<input type="number" aria-label="文字输出上限" min="1" max="65536" step="1"
+          value={form.maxTokens} placeholder="按模型默认" onChange={event => set({ maxTokens: event.target.value })}/></label>
+      </div><p className="hint">留空使用模型默认值。部分推理模型不接受随机程度参数，请按服务商要求填写。</p></details>
+    </>}
     {draft && <FlashFields {...{ form, set, draft, insert }} select={selectAsset}/>}
     {!draft && kind !== 'text' && <>
       <div className="ai-params">
@@ -142,7 +167,7 @@ function HistoryList({ rows, offset, page, select }) {
   </div>
 }
 
-function Result({ job, file, usePrompt, apply, action, archive, saved, busy, studio }) {
+function Result({ job, file, usePrompt, apply, action, archive, saved, busy, studio, converse, understand, editImage }) {
   const url = useObjectUrl(file)
   const [extract, setExtract] = useState(false)
   const [decode, setDecode] = useState('')
@@ -168,6 +193,8 @@ function Result({ job, file, usePrompt, apply, action, archive, saved, busy, stu
       <div className="ai-actions">
         <button className="btn small" disabled={busy} onClick={() => action(async () => { await api.copy(text); return '已复制文本' })}><Copy size={15}/>复制文本</button>
         <button className="btn small" disabled={busy || saved} title="另存一条文本提示词，将遵循当前同步设置" onClick={archive}><Save size={15}/>{saved ? '已存入提示词库' : '存入提示词库'}</button>
+        <button className="btn small" disabled={busy} onClick={converse}><MessageSquare size={15}/>继续对话</button>
+        <button className="btn small" disabled={busy} onClick={() => usePrompt('text', '')}><Plus size={15}/>新对话</button>
         <button className="btn small" onClick={() => usePrompt('image', text)}>用作生图词<ArrowRight size={15}/></button>
         <button className="btn small" onClick={() => usePrompt('video', text)}>用作视频词<ArrowRight size={15}/></button>
       </div>
@@ -178,15 +205,22 @@ function Result({ job, file, usePrompt, apply, action, archive, saved, busy, stu
     {file && <div className="ai-actions">
       <button className="btn small" disabled={busy} onClick={() => action(async () => await api.ai.export(job.id) && '已导出原文件')}><Download size={15}/>导出 {job.ext.toUpperCase()}</button>
       {kind === 'image' ? <>
+        <button className="btn small" disabled={busy} onClick={() => understand(file)}><ScanEye size={15}/>理解这张图片</button>
+        <button className="btn small" disabled={busy} onClick={() => editImage(file)}>继续改图</button>
         <button className="btn small" disabled={busy} onClick={() => apply('first', file)}><Film size={15}/>设为首帧并进入视频</button>
         {studio && <button className="btn small" disabled={busy} onClick={() => apply('last', file)}>设为尾帧</button>}
-      </> : <button className="btn small" disabled={busy} onClick={() => setExtract(true)}><ScanLine size={15}/>取帧续拍</button>}
+      </> : <>
+        <button className="btn small" disabled={busy} onClick={() => setExtract('next')}><ScanLine size={15}/>取帧续拍</button>
+        <button className="btn small" disabled={busy} onClick={() => setExtract('vision')}><ScanEye size={15}/>取帧理解</button>
+      </>}
     </div>}
-    {extract && <Extract file={file} label="下一段首帧" onClose={() => setExtract(false)} onChoose={frame => apply('next', frame)}/>}
+    {extract && <Extract file={file} label={extract === 'vision' ? '理解图片' : '下一段首帧'} onClose={() => setExtract(false)}
+      onChoose={frame => extract === 'vision' ? understand(null, frame) : apply('next', frame)}/>}
     <details className="ai-receipt" open={!running(job) && job.state !== 'done'}>
       <summary>查看提交内容和参数</summary>
       <p>{job.base}{endpoint(job, request.first)}</p>
       <p>{job.source}　{params(request)}</p>
+      {request.attachments?.length > 0 && <p>理解图片：{request.attachments.map(item => item.name).join('、')}（图片内容不保存在生成记录中）</p>}
       <div className="ai-original">{asText(request)}</div>
       <button className="link" onClick={() => usePrompt(kind, asText(request), request)}>载入文字和参数重新编辑<ArrowRight size={14}/></button>
     </details>
@@ -199,6 +233,8 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
   const [originals, setOriginals] = useState({})
   const frames = { first: form.first ?? originals.first, last: form.last ?? originals.last }
   const [configs, setConfigs] = useState({})
+  const [presets, setPresets] = useState([])
+  const conversations = useRef(new Map())
   const [setting, setSetting] = useState('')
   const [screen, setScreen] = useState(seed.history ? 'history' : 'compose')
   const [rows, setRows] = useState([])
@@ -219,11 +255,22 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
   const last = isVideo && form.useLast
   const [relay, setRelay] = useState(null)
   const draft = config?.protocol === 'agnes' ? flashDraft(form, frames) : null
-  const valid = config && asText(form).trim() && (draft ? !!draft.spec :
+  const textReady = form.kind !== 'text' || (!form.missingAttachments.length &&
+    (!form.messages || form.messages.every(message => message.content.trim())))
+  const valid = config && asText(form).trim() && textReady && (draft ? !!draft.spec :
     (!first || frames.first) && (!last || first && frames.last && ['ark', 'json'].includes(config.protocol)))
   useEffect(() => {
+    if (form.kind !== 'image') return
+    change(previous => {
+      const size = imageSize(previous.size, config?.protocol)
+      return previous.size === size ? previous : { ...previous, size }
+    })
+  }, [form.kind, config?.protocol])
+  useEffect(() => {
     let live = true
-    api.ai.profiles().then(value => { if (live) setConfigs(value) }).catch(cause => setError(errorText(cause)))
+    Promise.all([api.ai.profiles(), api.ai.presets()]).then(([value, options]) => {
+      if (live) { setConfigs(value); setPresets(options) }
+    }).catch(cause => { if (live) setError(errorText(cause)) })
     for (const key of ['first', 'last']) if (seed[key]) readFrame(seed[key]).then(blob => {
       if (live) setOriginals(prev => ({ ...prev, [key]: blob }))
     }).catch(cause => {
@@ -286,6 +333,35 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
       set({ [key]: blob, [key === 'first' ? 'useFirst' : 'useLast']: true })
     })
   }
+  function setQuestion(prompt) {
+    if (!form.messages) { set({ prompt }); return }
+    let index = form.messages.findLastIndex(message => message.role === 'user')
+    if (index < 0) { setError('请先添加用户消息。'); return }
+    set({ messages: form.messages.map((message, i) => i === index ? { ...message, content: prompt } : message) })
+  }
+  function addVision(files) {
+    if (!files.length) return
+    action(async () => {
+      if (form.attachments.length + files.length > 4) throw new Error('最多添加 4 张理解图片。')
+      const added = []
+      for (let i = 0; i < files.length; i++) {
+        const file = await visionImage(files[i])
+        const expected = form.missingAttachments[i]
+        added.push({ file, name: files[i].name.slice(0, 120), ...(expected ? { messageIndex: expected.messageIndex } : {}) })
+      }
+      const attachments = [...form.attachments, ...added]
+      if (attachments.reduce((sum, item) => sum + item.file.size, 0) > 20 * 1024 * 1024) throw new Error('理解图片合计不能超过 20 MB。')
+      set({ attachments, missingAttachments: form.missingAttachments.slice(added.length) })
+    })
+  }
+  function switchPreset(id) {
+    if (!id) return
+    action(async () => { setConfigs(await api.ai.usePreset(id)) })
+  }
+  function changedConfigs(value) {
+    setConfigs(value)
+    api.ai.presets().then(setPresets).catch(cause => setError(errorText(cause)))
+  }
   function choose(kind) {
     if (kind === form.kind) return
     // Keep role boundaries and manual frame choices when revisiting a tab.
@@ -309,13 +385,23 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
         return
       }
       setRelay(null)
+      const messages = form.kind === 'text' && !form.messages && form.systemPrompt.trim() ?
+        [{ role: 'system', content: form.systemPrompt.trim() }, { role: 'user', content: form.prompt }] : form.messages
+      const lastUser = messages ? messages.findLastIndex(message => message.role === 'user') : 0
+      const attachments = form.kind === 'text' ? await Promise.all(form.attachments.map(async item => ({
+        name: item.name, messageIndex: item.messageIndex ?? lastUser, bytes: new Uint8Array(await item.file.arrayBuffer()),
+      }))) : []
       const payload = draft ? await flashSubmission(draft.input, confirmation?.revision) : {
-        prompt: form.prompt, messages: form.messages, size: form.size, seconds: form.seconds, ratio: form.ratio,
+        prompt: form.prompt, messages, size: form.size, seconds: form.seconds, ratio: form.ratio,
+        ...(form.kind === 'text' ? { attachments, temperature: form.temperature, maxTokens: form.maxTokens } : {}),
         first: first ? new Uint8Array(await frames.first.arrayBuffer()) : null,
         last: last ? new Uint8Array(await frames.last.arrayBuffer()) : null,
       }
       const submitted = await api.ai.submit({ ...payload, kind: form.kind, source: form.source,
         revision: config.revision, title: form.title || asText(form).trim().slice(0, 42) })
+      if (form.kind === 'text') conversations.current.set(submitted, form.attachments.map((item, index) => ({
+        ...item, messageIndex: attachments[index].messageIndex,
+      })))
       view('result', submitted)
     })
   }
@@ -324,10 +410,49 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
     const currentShot = !request && seed.source && job.source === seed.source
     const next = init({ title: job.title, source: job.source, kind, prompt,
       ...(currentShot ? { first: seed.first, last: seed.last, ratio: seed.ratio, seconds: seed.seconds } : {}) })
-    change(request ? { ...next, messages: request.messages, size: request.mode ? '' : request.size, seconds: request.seconds || '',
+    change(request ? { ...next, messages: request.messages,
+      size: request.mode ? '' : kind === 'image' ? imageSize(request.size, configs.image?.protocol) : request.size,
+      seconds: request.seconds || '',
       ratio: request.ratio, flashMode: request.mode, seed: request.seed, reloaded: true,
+      temperature: request.temperature ?? '', maxTokens: request.maxTokens ?? '', missingAttachments: request.attachments || [],
       needsFrames: request.first || request.last || !!request.imageCount || !!request.audioCount } : next)
     view('compose')
+  }
+  function converse() {
+    const messages = job.request.messages || [{ role: 'user', content: job.request.prompt }]
+    if (messages.length + 2 > 32) { setError('对话已达到 32 条消息上限，请开始新对话或精简上下文。'); return }
+    drafts.current[form.kind] = form
+    const attachments = conversations.current.get(job.id) || []
+    change({ ...init({ kind: 'text', title: job.title, source: job.source }),
+      messages: [...messages, { role: 'assistant', content: job.text }, { role: 'user', content: '' }], conversation: true,
+      temperature: job.request.temperature ?? '', maxTokens: job.request.maxTokens ?? '', attachments,
+      missingAttachments: attachments.length ? [] : job.request.attachments || [],
+    })
+    view('compose')
+  }
+  function understand(input, frame) {
+    action(async () => {
+      const source = input || new File([await readFrame(frame)], '视频帧.png', { type: 'image/png' })
+      const file = await visionImage(source)
+      drafts.current[form.kind] = form
+      change(init({ kind: 'text', title: job.title + ' · 图片理解', source: job.source,
+        prompt: '请分析这张图片的主体、画面细节和构图；如果有文字，请准确识别。',
+        attachments: [{ name: source.name, file }],
+      }))
+      view('compose')
+    })
+  }
+  function editImage(input) {
+    action(async () => {
+      const first = await loadPNG(input)
+      if (first.size > 16 * 1024 * 1024) throw new Error('参考图转换后超过 16 MB，请缩小图片后重试。')
+      drafts.current[form.kind] = form
+      change({ ...init({ kind: 'image', title: job.title + ' · 改图', source: job.source,
+        prompt: job.request.prompt || '请基于参考图进行修改，保留主体与构图。', ratio: job.request.ratio }),
+        first, useFirst: true, size: imageSize(job.request.size, configs.image?.protocol),
+      })
+      view('compose')
+    })
   }
   function archive() {
     action(async () => {
@@ -352,7 +477,8 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
     onClose={() => { if (!busy) close() }}
     footer={<div className="ai-footer">
       {compose && config && <div className="ai-billing"><TriangleAlert size={16}/>{draft ? <FlashBill draft={draft}/> : <span>
-        {first ? last ? '上传首帧和尾帧。' : isVideo ? '上传首帧。' : '上传参考图。' : '仅发送文字和参数。'}
+        {form.kind === 'text' && form.attachments.length ? '发送文字、上下文与 ' + form.attachments.length + ' 张理解图片。' :
+          first ? last ? '上传首帧和尾帧。' : isVideo ? '上传首帧。' : '上传参考图。' : '仅发送文字和参数。'}
         服务商可能{charges[form.kind]}，停止等待无法撤销计费。
       </span>}</div>}
       <Notice error={error}/>
@@ -375,12 +501,14 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
         </div>
       </div>
     </div>}>
-    {compose && <Request {...{ form, set, choose, configs, frames, selectFrame, busy, draft, selectAsset }} configure={() => setSetting(form.kind)}
+    {compose && <Request {...{ form, set, choose, configs, frames, selectFrame, busy, draft, selectAsset, presets, switchPreset, addVision, setQuestion }}
+      removeVision={index => set({ attachments: form.attachments.filter((_, i) => i !== index) })}
+      clearMissing={() => set({ missingAttachments: [], attachments: [] })} configure={() => setSetting(form.kind)}
       notices={form.source === seed.source ? seed.notices : null}/>}
     {history && <HistoryList rows={rows} offset={offset} page={setOffset} select={value => view('result', value)}/>}
-    {job && <Result key={job.id} {...{ job, file, usePrompt, action, archive, apply, busy, studio }} saved={saved.includes(job.id)}/>}
+    {job && <Result key={job.id} {...{ job, file, usePrompt, action, archive, apply, busy, studio, converse, understand, editImage }} saved={saved.includes(job.id)}/>}
     {relay && draft?.spec?.localCount > 0 && <RelayConfirm relay={relay} count={draft.spec.localCount} submit={() => submit(relay)} cancel={() => setRelay(null)}/>}
-    {setting && <ModelSettings configs={configs} initialKind={setting} onChange={setConfigs} close={() => setSetting('')}/>}
+    {setting && <ModelSettings configs={configs} initialKind={setting} onChange={changedConfigs} close={() => setSetting('')}/>}
     {(remove || replace) && <Modal title={remove ? '删除本机生成记录' : '替换已有参考帧'} onClose={() => { setRemove(false); setReplace(null) }}
       footer={<div className="buttons"><button className="btn" onClick={() => { setRemove(false); setReplace(null) }}>取消</button>
         <button className="btn danger" disabled={busy} onClick={() => {

@@ -1,40 +1,44 @@
-# PromptNest 0.7.0 交接
+# PromptNest 0.7.0 开发交接
 
 ## 当前总目标与验收标准
 
-为 Agnes 国内站和国际站提供相互隔离的多 key 轮换，支持 `agnes-image-2.5-flash`、`agnes-image-2.1-flash` 免费生图，并让视频与图片生成在桌面端可配置、可恢复、可打包。通过标准是旧版配置可迁移，多个 key 可选择并轮换，明确 401 或 429 会有限切换，任务查询固定提交时 key，测试、构建和 Windows 打包通过。
+在 Windows 软件内完成普通文字、图片理解与识字、多轮追问、文字转生图或视频、图片编辑、首帧视频、播放导出、取帧理解和续拍；同类型可保存多套模型配置。通过标准是四种文字协议的认证和请求正确、上下文与原图位置保持一致、旧配置可迁移、密钥独立加密保存、理解图片不进入历史字节，并通过单元测试、真实 Electron 隔离流程、Windows 打包及发行物一致性检查。
 
 ## 已完成改动清单
 
-- `src/agnes.mjs` 增加 `agnesSites`、`agnesImageModels`，国内地址为 `https://api.agnes-ai.cn/v1`，国际地址为 `https://apihub.agnes-ai.com/v1`。
-- `src/providers.mjs` 增加 `agnesImage` 协议并将图片默认协议指向 Agnes Image Flash。
-- `desktop/credentials.mjs` 增加按站点和类型隔离的多 key 池、轮询游标、旧版单 key 迁移和旧轮询表迁移。
-- `desktop/generation.mjs` 在 Agnes 图片和视频请求收到 401 或 429 时有限切换池中下一个 key，同一任务的远端查询继续使用提交时 key。
-- `desktop/inference.mjs` 支持 Agnes 两个图片模型、1K–4K 尺寸、画幅和参考图 JSON 请求，并导出测试使用的 `build`。
-- `src/ModelSettings.jsx` 和 `src/credential-settings.css` 支持添加多个 key、勾选轮换池、按站点隔离和安全删除。
-- `src/Generation.jsx` 为 Agnes 图片增加尺寸和画幅控件。
-- `tests/credentials.test.mjs` 新增凭证池、站点隔离和图片请求测试。`tests/models-desktop.mjs` 覆盖 429 自动轮换、查询 key 固定和桌面端多 key 操作。
-- `README.md`、`PLAN.md` 更新配置说明和接口地址。
+- `src/providers.mjs`、`desktop/inference.mjs`：保留 Chat Completions、Responses，增加 Anthropic Messages、Gemini generateContent；支持图文多轮、温度和输出上限、原生认证头、模型列表分页及完整响应判定。附件最多四张，每张 8 MiB、合计 20 MiB，按原用户消息索引注入，历史仅保存元信息。
+- `desktop/credentials.mjs`：新增命名配置表与 `presetList/savePreset/usePreset/removePreset`；旧接口一次迁移，各套配置独立加密保存，切换刷新 revision，保护 Agnes 凭证引用。
+- `desktop/generation.mjs`、`desktop/main.cjs`、`desktop/preload.cjs`：桥接预设与理解图片；进行中的任务禁止配置变更，公共接口不返回加密密钥。
+- `src/ModelSettings.jsx`、`src/credential-settings.css`：多套配置的保存、切换、删除与四种文字协议设置。
+- `src/Vision.jsx`：多图选择、预览、识字及生图词快捷指令、系统指令、追问编辑器。大图缩至最长边 2048 像素，图片只在当前创作窗口内保留。
+- `src/Generation.jsx`、`src/generation.css`：顶部模型切换、文字参数、带原图追问、结果图片理解与改图、视频取帧理解；修复部分补图转纯文字仍带图、跨图片协议遗留尺寸的问题。
+- `tests/vision.test.mjs`、`tests/model-presets.test.mjs`、`tests/generation.test.mjs`：协议、附件边界、预设隔离、生命周期及重启验证。
+- `tests/creative-workflow.mjs`：真实桌面全流程，支持开发版和打包版，包括两个 UI 回归及窄窗口布局。
+- `package.json`、`package-lock.json`：版本 0.7.0，增加 `test:workflow`；`README.md` 和 `PLAN.md` 更新使用说明和验收范围。
 
 ## 已运行验证与真实结果
 
-- `npm test` 通过 65 项。
-- `npm run test:models` 通过开发版桌面端端到端测试。
-- `$env:PROMPTNEST_PACKAGE = 'release/win-unpacked/PromptNest.exe'; node tests/models-desktop.mjs` 通过发行版测试。
-- `npm run build` 通过。
-- `npm run package:win` 通过，生成 `release/PromptNest-Setup-0.6.0-x64.exe` 和 `release/PromptNest-Portable-0.6.0-x64.exe`。包未配置代码签名证书，构建日志仅提示跳过签名。
-- `git push origin main` 已成功，远端同步到提交 `bb7e1e9`。随后 `git ls-remote` 因 GitHub 网络瞬时不可达失败，但本地跟踪状态显示 `main...origin/main`，推送命令已返回 `e561ff6..bb7e1e9 main -> main`。
+- `npm test`：83 项全部通过，0 失败、0 跳过。
+- `npm run build`：通过；lucide-react 的 use client 提示不阻断构建。
+- `npm run test:models`：原有真实 Electron 模型回归八组 PASS。
+- `npm run test:workflow`：开发版完整链路与两个新增 UI 回归通过。
+- 设置 `PROMPTNEST_PACKAGE=release/win-unpacked/PromptNest.exe` 后执行 `npm run test:workflow`：0.7.0 打包版通过；960×640 下双图文字创作页和模型设置页无横向溢出。
+- `npm run package:win`：通过，生成 `release/PromptNest-Setup-0.7.0-x64.exe`、`release/PromptNest-Portable-0.7.0-x64.exe`。未配置代码签名证书，构建跳过签名。
+- `npm run test:release`：通过；app.asar 两份运行清单及 27 个文件匹配源码和构建产物，Setup 和 Portable 解包后的 22 个文件分别逐字节匹配运行版，文件集合一致。
+- 测试全部使用本机 TLS、隔离资料库、随机测试凭据、合成 PNG 和 H.264 MP4。没有调用真实模型、使用用户真实密钥或修改用户原有资料库；理解图片内容不进入历史与资料库备份，公共接口不返回凭据。
+- 截图位于 `test-results/creative-workflow.png`、`creative-workflow-compose-narrow.png`、`creative-workflow-settings-narrow.png`。测试产物与 release 均未纳入 Git。
 
 ## 未完成事项与下一步第一条指令
 
-1. 这次指定的软件改动已完成。若继续开发，第一条指令是 `git status --short --branch`，确认工作区和远端状态后再处理新需求。
-2. 真实 Agnes 服务效果、额度、费用和公网连接未调用验证。需要真实验收时，先使用已授权的一个 key 做 4 秒纯文字视频或一张图片，核对平台记录后再扩大测试。
-3. 发行包版本号仍为项目现有的 `0.6.0`。如果要发布为 0.7.0，应单独修改 `package.json` 版本号并重新打包。
+1. 本次软件功能、隔离验收和 Windows 测试包已完成。继续开发先执行 `git status --short --branch`，核对状态后处理新需求。用户已授权此项目后续直接提交并推送 GitHub；推送后实时核对远端提交，不用交接文档中的旧哈希判断同步状态。
+2. 真实服务商的模型效果、费用、账户额度与公网兼容性尚未验证。需要时由用户在软件内填写其选择的接口，核对一次文字 / 看图、生图和短视频流程；不要把真实 key 写进代码、测试、日志或交接文件。
+3. 发行物为本地未签名测试包，本轮没有上传 GitHub Release。正式签名和发行按对应目标另行准备。
 
 ## 关键约束与已排雷结论
 
-- 国内站和国际站 key 永远不共用轮换池。图片和视频按类型与站点分别维护游标。
-- 只有明确 HTTP 401 或 429 才切换 key。超时、连接中断和响应不完整保持待核实状态，不自动重发生成请求。
-- 密钥只存本机加密凭证表，测试和日志使用随机 key。不要把真实 key、签名 URL 或私人素材写入代码、测试、日志或交接文件。
-- 旧版 `credential_rotation(site,next)` 已检测并迁移为 `credential_rotation(pool,next)`，旧版单 key 配置会自动进入一个 key 的池。
-- 当前测试使用本机 TLS 夹具和合成素材，没有调用真实 Agnes 服务，也没有使用用户真实凭证。
+- 普通文字和看图共用文本入口，实际视觉能力取决于所选模型；支持某种协议不代表所有模型都能看图。
+- 关闭创作窗口后理解图片需重新选择。历史补过部分图片后选择「以纯文字继续」，也必须清除已补图片。
+- 附件 messageIndex 指向原用户消息，追问不能把旧图重新挂到新消息。每次最多 32 条消息、合计 12 万字。
+- Images 使用像素尺寸，Agnes Image 使用 1K–4K；切换、重新编辑历史、继续改图需清理不兼容参数。
+- Agnes 国内 / 国际站和图片 / 视频轮换池保持隔离。只对明确 HTTP 401 或 429 有限轮换；已有任务固定原 key，超时和不明响应不重新提交。
+- 仓库级 Git 代理使用现有 Windows 本机代理，未修改全局 Git 配置。Node.js 要求 >=22.13，本机 npm 工具位于 `E:/AI-code/DevEco Studio/tools/node`，运行前可加入当前终端 PATH。

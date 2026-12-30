@@ -47,8 +47,10 @@ export function profile(input, saved, vault) {
     '请填写基础地址，例如 https://example.com/v1，接口路径会自动添加。')
   const path = protocol === 'json' ? input.path?.trim() || '/videos' : ''
   check(!path || path.length <= 160 && /^\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)*$/i.test(path), '请填写以 / 开头的相对路径，例如 /videos。')
-  const model = String(input.model ?? '').trim()
+  const submittedModel = String(input.model ?? '').trim()
+  const model = protocol === 'gemini' ? submittedModel.replace(/^models\//, '') : submittedModel
   check(validModel(model), '请填写服务商的模型 ID，不能包含空格。')
+  if (protocol === 'gemini') check(/^[a-z0-9][a-z0-9_.-]*$/i.test(model), '请填写 Gemini 模型 ID，不含路径或查询参数。')
   const agnes = protocol === 'agnes' || protocol === 'agnesImage'
   if (agnes) {
     const site = Object.keys(agnesSites).find(name => agnesSites[name].base === base)
@@ -79,13 +81,52 @@ export function encryptKey(value, vault) {
 }
 export function prepare(config, input) {
   const { kind, protocol } = config
-  const prompt = input.prompt?.trim() ?? ''
-  const messages = kind === 'text' && input.messages ? input.messages.map(({ role, content }) => ({ role, content })) : null
+  const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : ''
+  if (kind === 'text' && input.messages != null) check(Array.isArray(input.messages), '请填写有效消息列表。')
+  const messages = kind === 'text' && input.messages != null ? input.messages.map(m => ({ role: m?.role, content: m?.content })) : null
   if (messages) {
     check(messages.length > 0 && messages.length <= 32 && messages.every(m =>
       ['system', 'user', 'assistant'].includes(m.role) && typeof m.content === 'string' && m.content.trim()) &&
-      messages.reduce((sum, m) => sum + m.content.length, 0) <= 120000, '请填写每条消息，合计不超过 12 万字。')
+      messages.some(m => m.role === 'user') &&
+      messages.reduce((sum, m) => sum + m.content.length, 0) <= 120000, '请填写每条消息，包含用户消息，合计不超过 12 万字。')
   } else check(prompt && prompt.length <= 120000, '请填写生成内容，最多 12 万字。')
+  const attachments = input.attachments ?? []
+  check(Array.isArray(attachments) && attachments.length <= 4 && (kind === 'text' || attachments.length === 0),
+    '仅文字和图片理解可携带附件，最多选择 4 张图片。')
+  let textOptions = {}
+  if (kind === 'text') {
+    const chat = messages || [{ role: 'user', content: prompt }]
+    if (['anthropic', 'gemini'].includes(protocol)) {
+      const first = chat.findIndex(m => m.role !== 'system')
+      check(chat[first]?.role === 'user' && !chat.slice(first).some(m => m.role === 'system') && chat.at(-1).role === 'user',
+        '此协议的系统指令请放在开头，对话以用户消息开始和结束。')
+    }
+    const lastUser = chat.findLastIndex(m => m.role === 'user')
+    let total = 0
+    const metadata = attachments.map((item, i) => {
+      const bytes = item?.bytes
+      check(bytes instanceof Uint8Array && bytes.byteLength <= 8 * MiB, '每张理解图片请限制在 8 MB 以内。')
+      const mime = imageMime(bytes)
+      total += bytes.byteLength
+      const messageIndex = item.messageIndex ?? lastUser
+      check(Number.isSafeInteger(messageIndex) && chat[messageIndex]?.role === 'user', '理解图片只能关联到有效的用户消息。')
+      const name = typeof item.name === 'string' ? item.name.split(/[\\/]/).at(-1).replace(/[\x00-\x1f\x7f]/g, '').slice(0, 120) : ''
+      return { name: name || '参考图 ' + (i + 1), messageIndex, mime, size: bytes.byteLength }
+    })
+    check(total <= 20 * MiB, '理解图片合计请限制在 20 MB 以内。')
+    if (metadata.length) textOptions.attachments = metadata
+    if (input.temperature != null && input.temperature !== '') {
+      const value = Number(input.temperature)
+      check(Number.isFinite(value) && value >= 0 && value <= (protocol === 'anthropic' ? 1 : 2),
+        protocol === 'anthropic' ? 'Claude 温度请填 0 至 1，或留空。' : '温度请填 0 至 2，或留空。')
+      textOptions.temperature = value
+    }
+    if (input.maxTokens != null && input.maxTokens !== '') {
+      const value = Number(input.maxTokens)
+      check(Number.isSafeInteger(value) && value >= 1 && value <= 65536, '最大输出 token 请填 1 至 65536 的整数，或留空。')
+      textOptions.maxTokens = value
+    }
+  }
   if (protocol === 'agnes') {
     try {
       return flashSpec({ ...input, prompt }, (value, audio) => value instanceof Uint8Array && mediaExtension(value, audio))
@@ -106,16 +147,68 @@ export function prepare(config, input) {
   check(!hasDuration || Number.isInteger(seconds) && seconds >= 1 && seconds <= 120, '视频时长请填 1 至 120 的整数秒，或留空。')
   const ratio = protocol === 'agnesImage' ? input.ratio || '1:1' : ['ark', 'json'].includes(protocol) ? input.ratio || '' : ''
   check(!ratio || RATIOS.includes(ratio), '画幅不在支持范围内。')
-  return { prompt: messages ? '' : prompt, messages, size, seconds, ratio, first: !!first, last: !!last }
+  return { prompt: messages ? '' : prompt, messages, size, seconds, ratio, first: !!first, last: !!last, ...textOptions }
 }
-export function build(config, spec, frames) {
+function imageMime(bytes) {
+  check(bytes instanceof Uint8Array && bytes.byteLength > 24, '理解图片须为有效的 PNG、JPEG 或 WebP。')
+  const header = Buffer.from(bytes.subarray(0, 12))
+  if (header.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') return 'image/png'
+  if (header.subarray(0, 3).toString('hex') === 'ffd8ff') return 'image/jpeg'
+  if (header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WEBP') return 'image/webp'
+  throw new ModelError('理解图片仅支持 PNG、JPEG 或 WebP。')
+}
+function textBody(config, spec, frames) {
+  const { protocol, model } = config
+  const chat = spec.messages || [{ role: 'user', content: spec.prompt }]
+  const attachments = spec.attachments || []
+  check(attachments.length === (frames?.attachments?.length || 0), '理解图片已失效，请重新选择图片后确认。')
+  const images = attachments.map((info, i) => {
+    const bytes = frames.attachments[i]?.bytes
+    check(bytes?.byteLength === info.size && imageMime(bytes) === info.mime, '理解图片已变化，请重新选择图片后确认。')
+    return { ...info, data: Buffer.from(bytes).toString('base64') }
+  })
+  const parts = (m, index) => {
+    const media = images.filter(image => image.messageIndex === index)
+    if (protocol === 'gemini') return [{ text: m.content }, ...media.map(image => ({ inlineData: { mimeType: image.mime, data: image.data } }))]
+    if (protocol === 'anthropic') return [{ type: 'text', text: m.content }, ...media.map(image => ({
+      type: 'image', source: { type: 'base64', media_type: image.mime, data: image.data },
+    }))]
+    if (!media.length) return m.content
+    if (protocol === 'responses') return [{ type: 'input_text', text: m.content }, ...media.map(image => ({
+      type: 'input_image', image_url: 'data:' + image.mime + ';base64,' + image.data,
+    }))]
+    return [{ type: 'text', text: m.content }, ...media.map(image => ({
+      type: 'image_url', image_url: { url: 'data:' + image.mime + ';base64,' + image.data },
+    }))]
+  }
+  if (protocol === 'gemini') {
+    const body = { contents: chat.flatMap((m, i) => m.role === 'system' ? [] : [{ role: m.role === 'assistant' ? 'model' : 'user', parts: parts(m, i) }]) }
+    const system = chat.filter(m => m.role === 'system').map(m => ({ text: m.content }))
+    if (system.length) body.systemInstruction = { parts: system }
+    if (spec.temperature != null || spec.maxTokens != null) {
+      body.generationConfig = { ...(spec.temperature != null ? { temperature: spec.temperature } : {}),
+        ...(spec.maxTokens != null ? { maxOutputTokens: spec.maxTokens } : {}) }
+    }
+    return body
+  }
+  const messages = chat.map((m, i) => ({ role: m.role, content: parts(m, i) }))
+  if (protocol === 'anthropic') {
+    const body = { model, max_tokens: spec.maxTokens ?? 4096, messages: messages.filter(m => m.role !== 'system') }
+    const system = chat.filter(m => m.role === 'system').map(m => m.content).join('\n\n')
+    if (system) body.system = system
+    if (spec.temperature != null) body.temperature = spec.temperature
+    return body
+  }
+  const body = protocol === 'responses' ? { model, input: messages, store: false } : { model, messages }
+  if (spec.temperature != null) body.temperature = spec.temperature
+  if (spec.maxTokens != null) body[protocol === 'responses' ? 'max_output_tokens' : 'max_completion_tokens'] = spec.maxTokens
+  return body
+}
+export function build(config, spec, frames = {}) {
   const { protocol, model } = config
   const { prompt, messages, size, seconds, ratio } = spec
   const data = { model, prompt }
-  if (config.kind === 'text') {
-    const chat = messages || [{ role: 'user', content: prompt }]
-    return protocol === 'chat' ? { model, messages: chat } : { model, input: chat, store: false }
-  }
+  if (config.kind === 'text') return textBody(config, spec, frames)
   if (protocol === 'agnes') return flashBody({ ...spec, model }, frames)
   if (size) data.size = size
   const uri = bytes => 'data:image/png;base64,' + Buffer.from(bytes).toString('base64')
@@ -239,6 +332,37 @@ function media(kind, bytes) {
   check(ext && bytes.length > 24, '返回内容不是支持的' + (kind === 'image' ? ' PNG、JPG 或 WebP 图片。' : ' MP4 或 WebM 视频。'))
   return { bytes, ext }
 }
+function textResult(protocol, data) {
+  const incomplete = '模型未返回完整文本，请检查输出限制、模型能力和内容。'
+  let text
+  if (protocol === 'anthropic') {
+    check(['end_turn', 'stop_sequence'].includes(data.stop_reason) && Array.isArray(data.content) &&
+      data.content.every(part => ['text', 'thinking', 'redacted_thinking'].includes(part?.type)), incomplete)
+    text = data.content.filter(part => part.type === 'text').map(part => part.text).join('\n')
+  } else if (protocol === 'gemini') {
+    const candidate = data.candidates?.[0]
+    const parts = candidate?.content?.parts
+    check(!data.promptFeedback?.blockReason && candidate?.finishReason === 'STOP' && Array.isArray(parts) &&
+      !candidate.safetyRatings?.some(rating => rating.blocked) &&
+      parts.every(part => typeof part?.text === 'string' && !part.functionCall && !part.inlineData && !part.executableCode), incomplete)
+    text = parts.filter(part => !part.thought).map(part => part.text).join('\n')
+  } else if (protocol === 'responses') {
+    check((!data.status || data.status === 'completed') && !data.incomplete_details &&
+      (!data.output || Array.isArray(data.output) && data.output.every(item =>
+        (!item.type || ['message', 'reasoning'].includes(item.type)) && (!item.status || item.status === 'completed') &&
+        (!item.content || Array.isArray(item.content) && item.content.every(part => part?.type === 'output_text')))), incomplete)
+    text = data.output_text ?? data.output?.flatMap(item => item.content?.map(part => part.text) ?? []).join('\n')
+  } else {
+    const choice = data.choices?.[0]
+    const message = choice?.message
+    check(message && (!choice.finish_reason || choice.finish_reason === 'stop') && !message.refusal &&
+      !message.function_call && !message.tool_calls?.length, incomplete)
+    text = Array.isArray(message.content) && message.content.every(part => part?.type === 'text' && typeof part.text === 'string')
+      ? message.content.map(part => part.text).join('\n') : message.content
+  }
+  check(typeof text === 'string' && text.trim(), incomplete)
+  return text
+}
 
 export function client(config, vault, stop, download = publicAsset) {
   const { base, protocol, encrypted, kind } = config
@@ -247,8 +371,11 @@ export function client(config, vault, stop, download = publicAsset) {
   if (encrypted) {
     try { key = vault.decryptString(Buffer.from(encrypted, 'base64')) }
     catch { throw new ModelError('无法读取已保存的密钥，请重新填写。') }
-    headers.Authorization = 'Bearer ' + key
+    if (protocol === 'anthropic') headers['x-api-key'] = key
+    else if (protocol === 'gemini') headers['x-goog-api-key'] = key
+    else headers.Authorization = 'Bearer ' + key
   }
+  if (protocol === 'anthropic') headers['anthropic-version'] = '2023-06-01'
   function call(path, signal, body) {
     const url = protocol === 'agnes' && path.startsWith('/agnesapi?') ? new URL(path, base).href : base + path
     const options = { headers: { ...headers }, signal, redirect: 'manual', method: body ? 'POST' : 'GET' }
@@ -262,9 +389,26 @@ export function client(config, vault, stop, download = publicAsset) {
   function timeout(ms) { return AbortSignal.any([stop, AbortSignal.timeout(ms)]) }
   return {
     async models() {
-      const data = await json(await accept(await call('/models', timeout(20000))))
-      check(Array.isArray(data?.data), '未收到模型列表。服务商可能不支持 GET /models，可手动填写。')
-      return data.data.map(m => m?.id).filter(id => validModel(id) && (!key || !id.includes(key))).slice(0, 2000)
+      const ids = new Set()
+      const cursors = new Set()
+      let path = '/models'
+      const signal = timeout(20000)
+      for (let page = 0; page < 10 && ids.size < 2000; page++) {
+        const data = await json(await accept(await call(path, signal)))
+        const entries = protocol === 'gemini' ? data?.models : data?.data
+        check(Array.isArray(entries), '未收到模型列表。服务商可能不支持 GET /models，可手动填写。')
+        for (const entry of entries) {
+          if (protocol === 'gemini' && !entry?.supportedGenerationMethods?.includes('generateContent')) continue
+          const id = protocol === 'gemini' ? entry?.name?.replace(/^models\//, '') : entry?.id
+          if (validModel(id) && (!key || !id.includes(key))) ids.add(id)
+          if (ids.size >= 2000) break
+        }
+        const cursor = protocol === 'gemini' ? data.nextPageToken : protocol === 'anthropic' && data.has_more ? data.last_id : ''
+        if (typeof cursor !== 'string' || !cursor || cursor.length > 1024 || cursors.has(cursor) || key && cursor.includes(key)) break
+        cursors.add(cursor)
+        path = '/models?' + new URLSearchParams({ [protocol === 'gemini' ? 'pageToken' : 'after_id']: cursor })
+      }
+      return [...ids]
     },
     async run(spec, frames, remote, remember, taskId) {
       const signal = timeout(remote ? 120000 : 300000)
@@ -280,10 +424,7 @@ export function client(config, vault, stop, download = publicAsset) {
       const data = await json(response, kind === 'image' ? 48 * MiB : 4 * MiB)
       check(data && (kind === 'video' || !data.error), '服务未完成生成，请核对模型与账户记录。')
       if (kind === 'text') {
-        const text = protocol === 'responses' ? data.output_text ?? data.output?.flatMap(item =>
-          item.content?.filter(part => part.type === 'output_text').map(part => part.text) ?? []).join('\n') : data.choices?.[0]?.message?.content
-        check(typeof text === 'string' && text.trim() && (!data.status || data.status === 'completed') &&
-          !['length', 'content_filter', 'tool_calls', 'function_call'].includes(data.choices?.[0]?.finish_reason), '模型未返回完整文本，请检查输出限制和内容。')
+        const text = textResult(protocol, data)
         check(!key || !text.includes(key), '返回内容异常，已停止保存。')
         return { text }
       }

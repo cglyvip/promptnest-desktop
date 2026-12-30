@@ -141,6 +141,22 @@ export function generation(filename, vault, notify, { interval, maxPoll, downloa
   }
   return {
     configList, history, detail, asset,
+    presets: credentials.presetList,
+    savePreset(input) {
+      ensureIdle()
+      credentials.savePreset(input, saved(input.kind))
+      return configList()
+    },
+    usePreset(id) {
+      ensureIdle()
+      credentials.usePreset(id)
+      return configList()
+    },
+    removePreset(id) {
+      ensureIdle()
+      credentials.removePreset(id)
+      return configList()
+    },
     relayInfo: () => relay.info(),
     credentials: credentials.list,
     addCredential(input) {
@@ -182,8 +198,8 @@ export function generation(filename, vault, notify, { interval, maxPoll, downloa
         source: String(input.source || '').slice(0, 200),
       }
       db.prepare('INSERT INTO jobs(id,summary,request) VALUES(?,?,?)').run(job.id, JSON.stringify(job), JSON.stringify(spec))
-      const { first, last, images, audios } = input
-      return start(job, config, spec, { first, last, images, audios }, input.relayRevision)
+      const { first, last, images, audios, attachments } = input
+      return start(job, config, spec, { first, last, images, audios, attachments }, input.relayRevision)
     },
     stop(id) {
       const controller = active.get(id)
