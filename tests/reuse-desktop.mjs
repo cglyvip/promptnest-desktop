@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { launch, sandbox } from './launch.mjs'
+import { sendQuickCallChord } from './os-hotkey.mjs'
 
 const box = await sandbox()
 const profile = box.path('profile')
@@ -130,6 +131,15 @@ try {
   assert.equal(settings.shortcut, 'CommandOrControl+Shift+F9')
   assert.equal(settings.error, '')
   console.log('PASS global quick-call shortcut validates, saves and reports its state')
+
+  // A real OS key chord reaches the main-process globalShortcut handler,
+  // which shows the window and moves the page to Quick Call.
+  await button('返回提示词库').click()
+  await page.locator('.library').waitFor()
+  if (sendQuickCallChord()) {
+    await page.locator('.quick-page').waitFor()
+    console.log('PASS pressing the registered global shortcut opens the Quick Call page')
+  }
 
   // Restart persists definitions, combinations and quick-call membership.
   await close()

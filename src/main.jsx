@@ -165,6 +165,11 @@ function App({ data }) {
     return () => clearTimeout(id)
   }, [feedback])
   useEffect(() => {
+    const stopCopied = api.quick?.onCopied(message => notify(message))
+    const stopFocus = api.quick?.onFocus(() => navigate('quick'))
+    return () => { stopCopied?.(); stopFocus?.() }
+  }, [])
+  useEffect(() => {
     setLimit(60)
     list.current?.scrollTo(0, 0)
   }, [route, query, sort, folder, tag])

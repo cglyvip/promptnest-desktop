@@ -58,6 +58,11 @@ contextBridge.exposeInMainWorld('nest', {
     list: () => ipcRenderer.invoke('quick:list'),
     copy: id => ipcRenderer.invoke('quick:copy', id),
     settings: settings => ipcRenderer.invoke('quick:settings', settings),
+    onFocus(callback) {
+      const listener = () => callback()
+      ipcRenderer.on('quick:focus', listener)
+      return () => ipcRenderer.removeListener('quick:focus', listener)
+    },
     onCopied(callback) {
       const listener = (_event, message) => callback(message)
       ipcRenderer.on('quick:copied', listener)

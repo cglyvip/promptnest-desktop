@@ -20,7 +20,7 @@ export function QuickCall({ notify, back }) {
     } catch (cause) { setError(errorText(cause)) }
     finally { setLoading(false) }
   }
-  useEffect(() => { load(); const stop = quick?.onCopied(message => notify(message)); return stop }, [])
+  useEffect(() => { load() }, [])
   async function copy(entry) {
     try { await quick.copy(entry.id); notify('已复制：' + entry.title) }
     catch (cause) { notify(errorText(cause), true) }
