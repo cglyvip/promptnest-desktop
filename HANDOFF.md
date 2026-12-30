@@ -27,7 +27,7 @@
 - `npm run package:win`（需把 `E:/AI-code/DevEco Studio/tools/node` 加入 PATH）：0.11.0 打包通过，未配置签名证书跳过签名（`test-results/0.11.0-package.log`）。最终包：Setup 113399621 字节 SHA-256 `de10c9f871f9e5650af02d0b76e9f905bb2081116e5259abe25de4017833e8e9`；Portable 103170761 字节 SHA-256 `a2faba866efa4116664cb613d3da1a6e54a03e3a435ed43d8fdef145770fe909`；校验文件 `release/SHA256SUMS-0.11.0.txt`；旧 0.7.x/0.8.0/0.9.0/0.9.1/0.10.0 包保留。
 - `PROMPTNEST_PACKAGE=release/win-unpacked/PromptNest.exe`：`test:stream` 7 条 PASS（`0.11.0-stream-package.log`）；`test:models` 8、`test:reuse` 7、`test:studio` 1、`test:workflow` 12、`test:layout`、`test:assets` 9、`test:desktop` 2 全部 exit=0 PASS（`0.11.0-*-package.log`）。
 - `node tests/release.mjs`：通过（`0.11.0-release.log`）：app.asar 2 份运行清单与 32 个文件匹配源码与构建产物（含 `desktop/text-stream.mjs`）；Portable 0.11.0 与 Setup 0.11.0 各 22 个解包文件逐字节匹配运行版；含提权辅助程序一致。
-- 测试日志、截图、`release/` 未纳入 Git。功能提交与推送哈希见 `git log -2 --oneline` 与 `git ls-remote origin refs/heads/main`（HANDOFF 在提交内，无法写入本次哈希）。
+- 测试日志、截图、`release/` 未纳入 Git。0.11.0 功能与本文档提交 `a779d7f`（已推送至 origin/main，`a779d7faa78b5178733a9d46aff677da6000c6bb`）。
 
 ## 未完成事项与下一步第一条指令
 
