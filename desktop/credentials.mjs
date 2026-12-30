@@ -142,6 +142,7 @@ export function credentialProvider(db, vault) {
     }
     const previousIds = site && siteFor(previous) === site ? idsFor(previous) : []
     const requestedIds = idsFor(input)
+    const hasSelection = Array.isArray(input.credentialIds) || typeof input.credentialId === 'string'
     const key = input.key?.trim()
     let selected = previous
     if (requestedIds.length) selected = resolve({ ...input, credentialIds: requestedIds, site }, requestedIds[0])
@@ -149,7 +150,7 @@ export function credentialProvider(db, vault) {
     return transaction(() => {
       let stored = { ...config, revision: randomUUID() }
       if (site) {
-        let ids = requestedIds.length ? requestedIds : previousIds
+        let ids = hasSelection ? requestedIds : previousIds
         if (key) {
           const record = insert(site, config.encrypted, input.credentialLabel,
             input.kind === 'video' ? '视频密钥' : '图片密钥', key)

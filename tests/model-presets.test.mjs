@@ -132,3 +132,39 @@ test('An invalid Agnes preset cannot insert a key or replace the active profile 
   assert.equal(provider.presetList().length, 1)
   assert.equal(provider.list().length, 1)
 })
+
+for (const action of ['save', 'savePreset']) {
+  for (const selection of [{ credentialIds: [] }, { credentialId: '' }]) {
+    test(`Agnes ${action} replaces an explicitly empty ${Object.keys(selection)[0]} with only the new credential`, t => {
+      const { provider, current, keyOf } = fixture(t)
+      const old = provider.add({ site: 'com', label: '原凭证', key: 'test-old-pool-key' })
+      const video = { kind: 'video', protocol: 'agnes', model: flash.model, site: 'com', base: agnesSites.com.base }
+      provider.savePreset({ ...video, credentialIds: [old.id], key: '', presetName: '原视频配置' })
+      const before = current('video')
+      provider[action]({ ...video, ...selection, key: 'test-replacement-key', presetName: '新视频配置' }, provider.resolve(before))
+      const after = current('video')
+      assert.equal(after.credentialIds.length, 1)
+      assert.ok(!after.credentialIds.includes(old.id))
+      assert.equal(keyOf(after), 'test-replacement-key')
+      assert.equal(provider.request(provider.resolve(after)).credentialId, after.credentialIds[0])
+      assert.equal(provider.list().length, 2)
+      provider.usePreset(before.presetId)
+      assert.deepEqual(current('video').credentialIds, action === 'save' ? after.credentialIds : [old.id])
+    })
+  }
+
+  test(`Agnes ${action} preserves inherited credentials when the selection fields are omitted`, t => {
+    const { provider, current, keyOf } = fixture(t)
+    const old = provider.add({ site: 'com', label: '原凭证', key: 'test-inherited-key' })
+    const video = { kind: 'video', protocol: 'agnes', model: flash.model, site: 'com', base: agnesSites.com.base }
+    provider.savePreset({ ...video, credentialIds: [old.id], key: '', presetName: '原视频配置' })
+    provider[action]({ ...video, key: '', presetName: '沿用视频配置' }, provider.resolve(current('video')))
+    assert.deepEqual(current('video').credentialIds, [old.id])
+    assert.equal(keyOf(current('video')), 'test-inherited-key')
+    provider[action]({ ...video, key: 'test-added-key', presetName: '追加视频配置' }, provider.resolve(current('video')))
+    const after = current('video')
+    assert.equal(after.credentialIds.length, 2)
+    assert.equal(after.credentialIds[0], old.id)
+    assert.equal(provider.list().length, 2)
+  })
+}
