@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { crc32 } from 'node:zlib'
 import { kinds, providers, defaults } from '../src/providers.mjs'
+import { editAssetTags, normalizeAssetTags } from '../src/asset-tags.mjs'
 import { publicConnection } from './inference.mjs'
 
 export const ASSET_PACK_FORMAT = 'promptnest-assets'
@@ -61,12 +62,14 @@ export function signatureDistance(left, right) {
   }
   return Math.sqrt(sum / left.length)
 }
-export function similarAssets(rows, signature, limit = 8) {
+export function similarAssets(rows, signature, limit = 8, options = {}) {
   if (!validSignature(signature)) return []
   return rows.map(row => {
+    if (options.exclude && row.id === options.exclude) return null
     const distance = signatureDistance(signature, row.signature)
     return distance == null ? null : { id: row.id, distance, similarity: Math.round((1 - Math.min(1, distance * 2.4)) * 100) }
-  }).filter(Boolean).sort((a, b) => a.distance - b.distance).slice(0, limit)
+  }).filter(item => item && item.similarity >= (options.minSimilarity ?? 0))
+    .sort((a, b) => a.distance - b.distance).slice(0, Math.max(0, Math.min(2000, limit)))
 }
 
 function publicPrompt(doc, versionId) {
@@ -107,7 +110,8 @@ function publicMeta(row) {
     size: row.size, width: row.width, height: row.height, createdAt: row.created_at, updatedAt: row.updated_at,
     origin: row.origin, source: row.source ? JSON.parse(row.source) : null,
     prompt: row.prompt ? JSON.parse(row.prompt) : null, tags: row.tags ? JSON.parse(row.tags) : [],
-    hasOriginal: Boolean(row.hasOriginal), hasThumb: Boolean(row.hasThumb), similarity: row.similarity }
+    hasOriginal: Boolean(row.hasOriginal), hasThumb: Boolean(row.hasThumb),
+    hasSignature: Boolean(row.signature), similarity: row.similarity }
 }
 
 export function assetPackJson(payload) {
@@ -244,8 +248,10 @@ export function assets(filename, options = {}) {
       ' length(original) AS originalLength, length(thumb) AS thumbLength FROM assets ORDER BY created_at DESC,id').all()
     const needle = typeof query.q === 'string' ? query.q.trim().toLowerCase().slice(0, 160) : ''
     const kind = ['image', 'video'].includes(query.kind) ? query.kind : ''
+    const tag = typeof query.tag === 'string' ? query.tag.trim() : ''
     let visible = rows.filter(row => {
       if (kind && row.kind !== kind) return false
+      if (tag && !(row.tags ? JSON.parse(row.tags) : []).includes(tag)) return false
       if (!needle) return true
       const prompt = row.prompt ? JSON.parse(row.prompt) : null
       return [row.name, row.origin, row.kind === 'image' ? '图片' : '视频', ...(row.tags ? JSON.parse(row.tags) : []),
@@ -258,9 +264,25 @@ export function assets(filename, options = {}) {
           (!query.source.versionId || source.versionId === query.source.versionId)
       })
     }
-    const matches = query.signature ? similarAssets(rows.map(row => ({ id: row.id, signature: row.signature ? JSON.parse(row.signature) : null })), query.signature) : []
-    const scores = new Map(matches.map(item => [item.id, item.similarity]))
-    if (query.signature) visible = visible.filter(row => scores.has(row.id)).sort((a, b) => scores.get(b.id) - scores.get(a.id))
+    let similarity = query.signature
+    let exclude = typeof query.exclude === 'string' && ID.test(query.exclude) ? query.exclude : ''
+    if (query.similarTo !== undefined) {
+      checkId(query.similarTo)
+      const source = rows.find(row => row.id === query.similarTo)
+      if (!source) throw new Error('本机找不到该素材。')
+      if (!source.signature) throw new Error('该素材没有可用的视觉签名。')
+      similarity = JSON.parse(source.signature)
+      exclude = query.similarTo
+    }
+    const scores = new Map()
+    if (similarity) {
+      const limit = Number.isInteger(query.limit) ? Math.max(1, Math.min(50, query.limit)) : 8
+      const minSimilarity = Number.isFinite(query.minSimilarity) ? Math.max(0, Math.min(100, query.minSimilarity)) : 0
+      const matches = similarAssets(rows.map(row => ({ id: row.id, signature: row.signature ? JSON.parse(row.signature) : null })),
+        similarity, rows.length || 1, { exclude, minSimilarity })
+      for (const item of matches) scores.set(item.id, item.similarity)
+      visible = visible.filter(row => scores.has(row.id)).sort((a, b) => scores.get(b.id) - scores.get(a.id)).slice(0, limit)
+    }
     return visible.map(row => publicMeta({ ...row, hasOriginal: row.originalLength > 0, hasThumb: row.thumbLength > 0,
       similarity: scores.get(row.id) }))
   }
@@ -285,11 +307,12 @@ export function assets(filename, options = {}) {
     const digest = sha256(original)
     const existing = db.prepare('SELECT id FROM assets WHERE id=?').get(digest)
     if (existing) return { asset: detail(digest), duplicate: true }
+    let tags
+    try { tags = normalizeAssetTags(input.tags ?? []) } catch { throw new Error('素材元数据无效。') }
     if (!safeName(input.name) || !positiveInt(input.width) || !positiveInt(input.height)
       || input.width * input.height > 100000000 || input.width > 20000 || input.height > 20000
       || !text(input.origin || '', 160) || input.signature != null && !validSignature(input.signature)
-      || input.source != null && !cleanSource(input.source) || input.prompt != null && !cleanPrompt(input.prompt)
-      || input.tags != null && (!Array.isArray(input.tags) || input.tags.length > 24 || !input.tags.every(tag => text(tag, 48, true)))) {
+      || input.source != null && !cleanSource(input.source) || input.prompt != null && !cleanPrompt(input.prompt)) {
       throw new Error('素材元数据无效。')
     }
     if (db.prepare('SELECT 1 FROM assets').get() && db.prepare('SELECT COALESCE(SUM(size),0) AS n FROM assets').get().n + original.byteLength > MAX_TOTAL_BYTES) {
@@ -298,7 +321,7 @@ export function assets(filename, options = {}) {
     const at = new Date().toISOString()
     insert.run(digest, digest, cleanName(input.name), type.kind, type.mime, type.ext, original.byteLength,
       input.width, input.height, at, at, input.origin || '', input.source ? JSON.stringify(cleanSource(input.source)) : null,
-      input.prompt ? JSON.stringify(cleanPrompt(input.prompt)) : null, JSON.stringify(input.tags || []),
+      input.prompt ? JSON.stringify(cleanPrompt(input.prompt)) : null, JSON.stringify(tags),
       input.signature ? JSON.stringify(input.signature) : null, original, thumb)
     return { asset: detail(digest), duplicate: false }
   }
@@ -310,12 +333,48 @@ export function assets(filename, options = {}) {
     const prompt = patch.prompt === undefined ? row.prompt && JSON.parse(row.prompt) : patch.prompt === null ? null : cleanPrompt(patch.prompt)
     if (patch.source !== undefined && patch.source !== null && !source) throw new Error('素材来源格式无效。')
     if (patch.prompt !== undefined && patch.prompt !== null && !prompt) throw new Error('素材提示词格式无效。')
-    const tags = patch.tags === undefined ? row.tags && JSON.parse(row.tags) || [] : patch.tags
-    if (!Array.isArray(tags) || tags.length > 24 || !tags.every(tag => text(tag, 48, true))) throw new Error('素材标签无效。')
+    const tags = normalizeAssetTags(patch.tags === undefined ? row.tags && JSON.parse(row.tags) || [] : patch.tags)
     const name = patch.name === undefined ? row.name : cleanName(patch.name)
     update.run(new Date().toISOString(), source ? JSON.stringify(source) : null, prompt ? JSON.stringify(prompt) : null,
-      JSON.stringify([...new Set(tags.map(tag => tag.trim()))]), id)
+      JSON.stringify(tags), id)
     return detail(id)
+  }
+  function applyTags(ids, change) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 2000) throw new Error('请选择要整理的素材。')
+    if (!record(change) || !Array.isArray(change.add ?? []) || !Array.isArray(change.remove ?? [])) throw new Error('标签操作格式无效。')
+    const add = normalizeAssetTags(change.add ?? [])
+    const remove = normalizeAssetTags(change.remove ?? [])
+    if (!add.length && !remove.length) throw new Error('请至少填写一个标签。')
+    const unique = [...new Set(ids)]
+    const updates = []
+    for (const id of unique) {
+      checkId(id)
+      const row = db.prepare('SELECT id,tags FROM assets WHERE id=?').get(id)
+      if (!row) throw new Error('本机找不到该素材。')
+      const current = row.tags ? JSON.parse(row.tags) : []
+      const next = editAssetTags(current, { add, remove })
+      if (JSON.stringify(current) !== JSON.stringify(next)) updates.push([id, next])
+    }
+    if (!updates.length) return { updated: 0 }
+    const saveTags = db.prepare('UPDATE assets SET updated_at=?, tags=? WHERE id=?')
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const at = new Date().toISOString()
+      for (const [id, next] of updates) saveTags.run(at, JSON.stringify(next), id)
+      db.exec('COMMIT')
+    } catch (error) {
+      try { db.exec('ROLLBACK') } catch {}
+      throw error
+    }
+    return { updated: updates.length }
+  }
+  function tagCounts() {
+    const counts = new Map()
+    for (const row of db.prepare('SELECT tags FROM assets').all()) {
+      for (const tag of row.tags ? JSON.parse(row.tags) : []) counts.set(tag, (counts.get(tag) ?? 0) + 1)
+    }
+    return [...counts].map(([name, count]) => ({ name, count }))
+      .sort((left, right) => right.count - left.count || left.name.localeCompare(right.name, 'zh-CN'))
   }
   function remove(id) {
     checkId(id)
@@ -413,5 +472,5 @@ export function assets(filename, options = {}) {
     }
     return imported
   }
-  return { list, detail, add, update: updateMetadata, remove, asset, exportPack, importPack, presetList, close: () => db.close() }
+  return { list, detail, add, update: updateMetadata, applyTags, tagCounts, remove, asset, exportPack, importPack, presetList, close: () => db.close() }
 }

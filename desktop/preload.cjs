@@ -47,6 +47,8 @@ contextBridge.exposeInMainWorld('nest', {
     detail: id => ipcRenderer.invoke('assets:detail', id),
     add: input => ipcRenderer.invoke('assets:add', input),
     update: (id, patch) => ipcRenderer.invoke('assets:update', id, patch),
+    applyTags: (ids, change) => ipcRenderer.invoke('assets:applyTags', ids, change),
+    tagCounts: () => ipcRenderer.invoke('assets:tagCounts'),
     remove: id => ipcRenderer.invoke('assets:remove', id),
     file: (id, variant) => ipcRenderer.invoke('assets:asset', id, variant),
     exportFile: (id, variant) => ipcRenderer.invoke('assets:export-file', id, variant),

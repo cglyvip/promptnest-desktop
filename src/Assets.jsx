@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Download, ImagePlus, Images, PackageOpen, Search, Trash2, Film, Settings2 } from 'lucide-react'
+import { ArrowLeft, Download, ImagePlus, Images, PackageOpen, Search, Tag, Trash2, Film, Settings2 } from 'lucide-react'
 import { api, errorText } from './bridge.mjs'
-import { Modal, Notice, IconButton } from './ui.jsx'
+import { FormFooter, Modal, Notice, IconButton } from './ui.jsx'
 import { inspectAssetFile, signatureFromFile } from './asset-client.mjs'
+import { parseAssetTagText, toggleAssetTag } from './asset-tags.mjs'
 
 const MAX_QUERY = 40 * 1024 * 1024
 
@@ -48,33 +49,68 @@ function Preview({ asset, close }) {
   </Modal>
 }
 
+function TagEditor({ asset, close, save, busy }) {
+  const [text, setText] = useState(asset.tags.join('，'))
+  const [error, setError] = useState('')
+  async function submit() {
+    try {
+      setError('')
+      await save(parseAssetTagText(text))
+    } catch (cause) { setError(errorText(cause)) }
+  }
+  return <Modal title={'编辑标签 · ' + asset.name} onClose={close} onSave={submit}
+    footer={<FormFooter error={error} busy={busy} onClose={close} onSave={submit} label="保存标签"/>}>
+    <label className="field">素材标签
+      <input aria-label="素材标签" value={text} onChange={event => setText(event.target.value)}
+        placeholder="例如：产品图，暖色，封面" autoComplete="off"/>
+    </label>
+    <p className="hint">用逗号、顿号或换行分隔，最多 24 个标签、每个 48 个字符；清空后保存会移除全部标签。</p>
+  </Modal>
+}
+
 export function Assets({ notify, back }) {
   const [rows, setRows] = useState([])
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState('')
+  const [tag, setTag] = useState('')
+  const [allTags, setAllTags] = useState([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [selected, setSelected] = useState(null)
+  const [checked, setChecked] = useState(() => new Set())
+  const [bulkText, setBulkText] = useState('')
   const [preview, setPreview] = useState(null)
+  const [tagEditor, setTagEditor] = useState(null)
   const [querySignature, setQuerySignature] = useState(null)
+  const [similarTo, setSimilarTo] = useState(null)
   const input = useRef(null)
   const searchImage = useRef(null)
   const [signatureLabel, setSignatureLabel] = useState('')
   const [presets, setPresets] = useState([])
 
-  async function refresh(filters = { q: query, kind }) {
+  async function loadTagCounts() {
     try {
-      const next = await api.assets.list({ ...filters, ...(querySignature ? { signature: querySignature } : {}) })
+      const counts = await api.assets.tagCounts()
+      setAllTags(counts)
+      setTag(current => current && !counts.some(item => item.name === current) ? '' : current)
+    } catch (cause) { setError(errorText(cause)) }
+  }
+
+  async function refresh(filters = { q: query, kind, tag }) {
+    try {
+      const next = await api.assets.list({ ...filters, ...(querySignature ? { signature: querySignature } : {}),
+        ...(similarTo ? { similarTo } : {}) })
       setRows(next)
       setSelected(current => next.find(item => item.id === current?.id) ?? next[0] ?? null)
+      setChecked(current => new Set([...current].filter(id => next.some(item => item.id === id))))
     } catch (cause) { setError(errorText(cause)) }
   }
   useEffect(() => { refresh().catch(() => {}) }, [])
-  useEffect(() => { api.assets.presets().then(setPresets).catch(() => {}) }, [])
+  useEffect(() => { loadTagCounts(); api.assets.presets().then(setPresets).catch(() => {}) }, [])
   useEffect(() => {
-    const timer = setTimeout(() => refresh({ q: query, kind }).catch(() => {}), 120)
+    const timer = setTimeout(() => refresh({ q: query, kind, tag }).catch(() => {}), 120)
     return () => clearTimeout(timer)
-  }, [query, kind, querySignature])
+  }, [query, kind, tag, querySignature, similarTo])
 
   async function addFiles(files) {
     const list = Array.from(files || [])
@@ -99,13 +135,41 @@ export function Assets({ notify, back }) {
       if (file.size > MAX_QUERY) throw new Error('相似画面查询图片不能超过 40 MB。')
       const signature = await signatureFromFile(file)
       setQuerySignature(signature)
+      setSimilarTo(null)
       setSignatureLabel(file.name)
       setQuery('')
+      setTag('')
+      setKind('')
       const next = await api.assets.list({ signature })
       setRows(next)
       setSelected(next[0] ?? null)
+      setChecked(new Set())
     } catch (cause) { setError(errorText(cause)) }
     finally { setBusy(false) }
+  }
+
+  async function findSimilarTo(asset) {
+    if (!asset?.hasSignature || busy) return
+    setBusy(true); setError('')
+    try {
+      setQuerySignature(null)
+      setSimilarTo(asset.id)
+      setSignatureLabel(asset.name)
+      setQuery('')
+      setTag('')
+      setKind('')
+      const next = await api.assets.list({ similarTo: asset.id })
+      setRows(next)
+      setSelected(next[0] ?? null)
+      setChecked(new Set())
+    } catch (cause) { setError(errorText(cause)) }
+    finally { setBusy(false) }
+  }
+
+  function clearSimilar() {
+    setQuerySignature(null)
+    setSimilarTo(null)
+    setSignatureLabel('')
   }
 
   async function remove(asset) {
@@ -115,7 +179,39 @@ export function Assets({ notify, back }) {
       await api.assets.remove(asset.id)
       if (preview?.id === asset.id) setPreview(null)
       await refresh()
+      await loadTagCounts()
       notify('已删除本机素材')
+    } catch (cause) { setError(errorText(cause)) }
+    finally { setBusy(false) }
+  }
+
+  async function saveTags(tags) {
+    if (!tagEditor || busy) return
+    setBusy(true); setError('')
+    try {
+      await api.assets.update(tagEditor.id, { tags })
+      setTagEditor(null)
+      await refresh()
+      await loadTagCounts()
+      notify('已保存素材标签')
+    } catch (cause) { setError(errorText(cause)); throw cause }
+    finally { setBusy(false) }
+  }
+
+  async function bulkTags(mode) {
+    if (!checked.size || busy) return
+    setBusy(true); setError('')
+    try {
+      const tags = parseAssetTagText(bulkText)
+      if (!tags.length) throw new Error('请输入要添加或移除的标签。')
+      const result = await api.assets.applyTags([...checked],
+        mode === 'add' ? { add: tags } : { remove: tags })
+      await refresh()
+      await loadTagCounts()
+      setChecked(new Set())
+      setBulkText('')
+      notify(result.updated ? (mode === 'add' ? '已为 ' : '已从 ') + result.updated + ' 项素材' +
+        (mode === 'add' ? '添加标签' : '移除标签') : '所选素材的标签没有变化')
     } catch (cause) { setError(errorText(cause)) }
     finally { setBusy(false) }
   }
@@ -131,6 +227,7 @@ export function Assets({ notify, back }) {
         const result = await api.assets.importPack()
         if (result) {
           await refresh()
+          await loadTagCounts()
           setPresets(await api.assets.presets())
           notify('已导入 ' + result.assets + ' 个素材、' + result.presets + ' 个模型预设' +
             (result.missingCredentials.length ? '；' + result.missingCredentials.length + ' 个预设需要补充本机密钥' : ''))
@@ -141,6 +238,7 @@ export function Assets({ notify, back }) {
   }
 
   const title = useMemo(() => signatureLabel ? '相似画面 · ' + signatureLabel : '创作素材', [signatureLabel])
+  const similar = Boolean(querySignature || similarTo)
   return <main className="assets-page">
     <header className="studio-header assets-header">
       <div className="inline"><IconButton label="返回资料库" onClick={back}><ArrowLeft size={18}/></IconButton><h2>{title}</h2></div>
@@ -152,27 +250,44 @@ export function Assets({ notify, back }) {
     </header>
     <div className="assets-toolbar">
       <label className="search"><Search size={17}/><input aria-label="搜索素材" placeholder="按名称、提示词、标签或来源检索" value={query}
-        onChange={event => { setQuery(event.target.value); setQuerySignature(null); setSignatureLabel('') }}/></label>
+        onChange={event => { setQuery(event.target.value); setQuerySignature(null); if (!similarTo) setSignatureLabel('') }}/></label>
       <select aria-label="素材类型" value={kind} onChange={event => setKind(event.target.value)}>
         <option value="">全部类型</option><option value="image">图片</option><option value="video">视频</option>
       </select>
+      <select aria-label="按标签筛选" value={tag} onChange={event => setTag(event.target.value)}>
+        <option value="">全部标签</option>
+        {allTags.map(item => <option key={item.name} value={item.name}>{item.name} · {item.count}</option>)}
+      </select>
       <button className="btn small" disabled={busy} onClick={() => searchImage.current.click()}><Images size={15}/>按相似画面查找</button>
-      {querySignature && <button className="link" onClick={() => { setQuerySignature(null); setSignatureLabel(''); refresh().catch(() => {}) }}>清除相似筛选</button>}
+      <button className="btn small" disabled={!rows.length} onClick={() => setChecked(new Set(rows.map(item => item.id)))}>全选结果</button>
+      {similar && <button className="link" onClick={clearSimilar}>清除相似筛选</button>}
       <span className="assets-count">{rows.length} 项</span>
     </div>
+    {checked.size > 0 && <div className="assets-bulk" role="group" aria-label="批量整理">
+      <strong><Tag size={14}/>已选 {checked.size} 项</strong>
+      <input aria-label="批量标签" placeholder="标签，用逗号分隔" value={bulkText} onChange={event => setBulkText(event.target.value)}/>
+      <button className="btn small" disabled={busy} onClick={() => bulkTags('add')}>添加到所选</button>
+      <button className="btn small" disabled={busy} onClick={() => bulkTags('remove')}>从所选移除</button>
+      <button className="link" onClick={() => setChecked(new Set())}>清空选择</button>
+    </div>}
     <Notice error={error}/>
     <div className="assets-layout">
       <section className="assets-grid" aria-label="素材列表">
-        {!rows.length && <div className="blank"><Images size={32}/><strong>{querySignature ? '没有找到相似画面' : '素材库还是空的'}</strong>
-          <span>添加图片或视频后，可离线保存原件、缩略图和提示词关联。</span></div>}
-        {rows.map(asset => <button key={asset.id} className={'asset-card' + (selected?.id === asset.id ? ' selected' : '')}
-          onClick={() => setSelected(asset)} onDoubleClick={() => setPreview(asset)}>
-          <div className="asset-thumb">{asset.hasThumb ? <AssetImage id={asset.id} variant="thumb" alt={asset.name}/> :
-            <span className="asset-placeholder"><Film size={24}/></span>}
-            {asset.kind === 'video' && <span className="asset-video-mark"><Film size={13}/>视频</span>}
-            {asset.similarity != null && <span className="asset-score">{asset.similarity}% 相似</span>}</div>
-          <strong>{asset.name}</strong><small>{asset.width} × {asset.height} · {bytesLabel(asset.size)}</small>
-        </button>)}
+        {!rows.length && <div className="blank"><Images size={32}/><strong>{similar ? '没有找到相似画面' : '素材库还是空的'}</strong>
+          <span>{similar ? '可以清除相似筛选，或换一张查询图再试。' : '添加图片或视频后，可离线保存原件、缩略图和提示词关联。'}</span></div>}
+        {rows.map(asset => <div key={asset.id} className={'asset-card' + (selected?.id === asset.id ? ' selected' : '')}>
+          <input type="checkbox" className="asset-check" aria-label={'选择素材 ' + asset.name} checked={checked.has(asset.id)}
+            onChange={() => setChecked(current => toggleAssetTag(current, asset.id))}/>
+          <button type="button" className="asset-card-main" aria-pressed={selected?.id === asset.id}
+            onClick={() => setSelected(asset)} onDoubleClick={() => setPreview(asset)}>
+            <div className="asset-thumb">{asset.hasThumb ? <AssetImage id={asset.id} variant="thumb" alt={asset.name}/> :
+              <span className="asset-placeholder"><Film size={24}/></span>}
+              {asset.kind === 'video' && <span className="asset-video-mark"><Film size={13}/>视频</span>}
+              {asset.similarity != null && <span className="asset-score">{asset.similarity}% 相似</span>}</div>
+            <strong>{asset.name}</strong><small>{asset.width} × {asset.height} · {bytesLabel(asset.size)}</small>
+            {asset.tags.length > 0 && <span className="asset-card-tags">{asset.tags.slice(0, 3).map(item => '#' + item).join('  ')}</span>}
+          </button>
+        </div>)}
       </section>
       <aside className="asset-side">
         {selected ? <>
@@ -186,9 +301,15 @@ export function Assets({ notify, back }) {
             <div><dt>格式</dt><dd>{selected.mime}</dd></div>
             <div><dt>来源</dt><dd>{selected.origin || '本机素材'}</dd></div>
             <div><dt>校验</dt><dd title={selected.sha256}>{selected.sha256.slice(0, 16)}…</dd></div></dl>
+          <div className="asset-tag-section">
+            <div className="asset-tag-head"><strong>标签</strong><button className="link" disabled={busy} onClick={() => setTagEditor(selected)}>编辑标签</button></div>
+            {selected.tags.length > 0 ? <div className="asset-tags">{selected.tags.map(item =>
+              <button key={item} type="button" className="asset-tag" title={'筛选标签 ' + item} onClick={() => setTag(item)}>#{item}</button>)}</div>
+              : <span className="hint">还没有标签。添加标签后可以离线筛选，并可随迁移包一起导出。</span>}
+          </div>
+          {selected.hasSignature && <button className="btn small asset-similar" disabled={busy} onClick={() => findSimilarTo(selected)}><Images size={14}/>在本库找相似画面</button>}
           {selected.prompt && <div className="asset-prompt"><strong>提示词 · {selected.prompt.title}</strong><span>{selected.prompt.model}</span>
             <p>{selected.prompt.body}</p></div>}
-          {selected.tags.length > 0 && <div className="asset-tags">{selected.tags.map(tag => <span key={tag}>#{tag}</span>)}</div>}
           <div className="asset-side-actions">
             <button className="btn small" onClick={() => api.assets.exportFile(selected.id, 'thumb')}><Download size={14}/>导出缩略图</button>
             <button className="btn small" disabled={!selected.hasOriginal} onClick={() => api.assets.exportFile(selected.id, 'original')}><Download size={14}/>导出原文件</button>
@@ -204,5 +325,6 @@ export function Assets({ notify, back }) {
     <input ref={searchImage} hidden type="file" aria-label="选择相似画面查询图" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm"
       onChange={event => { findSimilar(event.target.files[0]); event.target.value = '' }}/>
     {preview && <Preview asset={preview} close={() => setPreview(null)}/>}
+    {tagEditor && <TagEditor asset={tagEditor} busy={busy} close={() => setTagEditor(null)} save={saveTags}/>}
   </main>
 }

@@ -97,6 +97,76 @@ test('similar asset search ranks the closest local visual signature without a ne
   assert.equal(similarAssets([{ id: 'x', signature }], [1, 2])[0], undefined)
 })
 
+test('asset list filters by exact tag and tag counts reflect the local library', async t => {
+  const { store, reopen } = await setup(t)
+  const first = store.add({ name: '暖色台灯.png', original: png, thumb: png, width: 256, height: 256, signature, tags: ['暖色', '台灯'] })
+  store.add({ name: '冷色风景.png', original: Buffer.concat([png, Buffer.from([1])]), thumb: png, width: 256, height: 256,
+    signature, tags: ['冷色'] })
+  assert.equal(store.list({ tag: '暖色' }).length, 1)
+  assert.equal(store.list({ tag: '暖' }).length, 0, 'tag filter is an exact label, not a substring')
+  assert.equal(store.list({ tag: '暖色', q: '不存在' }).length, 0)
+  assert.deepEqual(Object.fromEntries(store.tagCounts().map(item => [item.name, item.count])), { 暖色: 1, 台灯: 1, 冷色: 1 })
+  const reopened = reopen()
+  assert.equal(reopened.list({ tag: '台灯' })[0].id, first.asset.id)
+})
+
+test('asset tags can be applied in bulk without touching names, bytes or other tags', async t => {
+  const { store, reopen } = await setup(t)
+  const first = store.add({ name: 'a.png', original: png, thumb: png, width: 256, height: 256, signature, tags: ['原标签'] }).asset
+  const second = store.add({ name: 'b.png', original: Buffer.concat([png, Buffer.from([1])]), thumb: png, width: 256, height: 256,
+    signature: signature.map(value => 1 - value), tags: ['原标签', '保留'] }).asset
+  const untouched = store.add({ name: 'c.png', original: Buffer.concat([png, Buffer.from([2])]), thumb: png, width: 256, height: 256,
+    signature, tags: ['别人'] }).asset
+  assert.deepEqual(store.applyTags([first.id, second.id], { add: ['新品', '新品'] }), { updated: 2 })
+  assert.deepEqual(store.detail(first.id).tags, ['原标签', '新品'])
+  assert.deepEqual(store.detail(second.id).tags, ['原标签', '保留', '新品'])
+  assert.deepEqual(store.detail(untouched.id).tags, ['别人'])
+  assert.deepEqual(store.applyTags([first.id, second.id], { remove: ['原标签'] }), { updated: 2 })
+  assert.deepEqual(store.detail(first.id).tags, ['新品'])
+  assert.deepEqual(store.detail(second.id).tags, ['保留', '新品'])
+  assert.deepEqual(store.applyTags([first.id], { add: ['新品'] }), { updated: 0 })
+  assert.equal(store.detail(first.id).name, first.name)
+  assert.ok(Buffer.from(store.asset(first.id, 'original').bytes).equals(png))
+  assert.deepEqual(reopen().detail(second.id).tags, ['保留', '新品'])
+})
+
+test('bulk asset tag changes validate every id before writing and roll back as a unit', async t => {
+  const { store } = await setup(t)
+  const first = store.add({ name: 'a.png', original: png, thumb: png, width: 256, height: 256, signature, tags: ['旧'] }).asset
+  const second = store.add({ name: 'b.png', original: Buffer.concat([png, Buffer.from([1])]), thumb: png, width: 256, height: 256,
+    signature, tags: ['旧'] }).asset
+  assert.throws(() => store.applyTags([first.id, 'f'.repeat(64)], { add: ['新'] }), /找不到/)
+  assert.deepEqual(store.detail(first.id).tags, ['旧'])
+  assert.throws(() => store.applyTags([first.id], { add: [] }), /至少/)
+  assert.throws(() => store.applyTags([first.id], { add: ['a\nb'] }), /单行/)
+  assert.throws(() => store.applyTags([], { add: ['新'] }), /选择/)
+  assert.throws(() => store.applyTags([first.id], { add: Array.from({ length: 25 }, (_, i) => 't' + i) }), /24/)
+  assert.deepEqual(store.applyTags([first.id], { remove: ['旧'], add: ['新'] }), { updated: 1 })
+  assert.deepEqual(store.detail(first.id).tags, ['新'], 'add and remove in one atomic change are applied together')
+  assert.throws(() => store.applyTags([first.id], { add: undefined }), /至少/)
+})
+
+test('local similar search excludes the selected asset, honours limits and combines other filters', async t => {
+  const { store } = await setup(t)
+  const close = signature.map((value, index) => index < 64 ? value : 1 - value)
+  const far = signature.map(value => 1 - value)
+  const first = store.add({ name: 'query.png', original: png, thumb: png, width: 256, height: 256, signature }).asset
+  const near = store.add({ name: 'near.png', original: Buffer.concat([png, Buffer.from([1])]), thumb: png, width: 256, height: 256,
+    signature: close }).asset
+  store.add({ name: 'far.png', original: Buffer.concat([png, Buffer.from([2])]), thumb: png, width: 256, height: 256, signature: far })
+  const results = store.list({ similarTo: first.id })
+  assert.equal(results.length, 2)
+  assert.equal(results[0].id, near.id)
+  assert.ok(results[0].similarity > results[1].similarity)
+  assert.equal(results.some(row => row.id === first.id), false, 'the source asset is not its own similar result')
+  assert.equal(store.list({ similarTo: first.id, limit: 1 })[0].id, near.id)
+  assert.equal(store.list({ similarTo: first.id, limit: 1 }).length, 1)
+  assert.equal(store.list({ similarTo: first.id, kind: 'video' }).length, 0)
+  assert.equal(store.list({ similarTo: first.id, tag: '无' }).length, 0)
+  assert.throws(() => store.list({ similarTo: 'f'.repeat(64) }), /找不到/)
+  assert.throws(() => store.list({ similarTo: 'bad' }), /编号/)
+})
+
 test('asset migration pack round-trips files, metadata and public presets without credentials', async t => {
   const { store, reopen, fresh } = await setup(t)
   const { asset } = store.add({ name: '带来源.png', original: png, thumb: png, width: 256, height: 256, signature,

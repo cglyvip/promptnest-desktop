@@ -1,7 +1,7 @@
 {
   "name": "promptnest-desktop",
   "productName": "PromptNest",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "AI 提示词工作台",
   "author": "PromptNest",
   "private": true,
@@ -64,7 +64,8 @@
       "src/examples.mjs",
       "src/workspace.mjs",
       "package.json",
-      "src/actions.mjs"
+      "src/actions.mjs",
+      "src/asset-tags.mjs"
     ],
     "win": {
       "icon": "desktop/icon.ico"
