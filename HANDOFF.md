@@ -26,7 +26,7 @@
 - `PROMPTNEST_PACKAGE=release/win-unpacked/PromptNest.exe`：`test:reuse` 7 组 PASS（`0.9.1-reuse-package.log`，含 OS 级快捷键断言）；`test:desktop`、`test:studio`、`test:models`、`test:assets`、`test:workflow`、`test:layout` 全部 exit=0 PASS。
 - `npm run test:release`：通过（`test-results/0.9.1-release.log`）：app.asar 两份运行清单及 30 个文件匹配源码和构建产物；Portable/Setup 0.9.1 各 22 个解包文件逐字节匹配运行版；文件集合与提权辅助程序一致。
 - 产物：`release/PromptNest-Setup-0.9.1-x64.exe`（SHA-256 `ba62d3af6da491ef94e4961166573f90b4644d0210200eb973af1453ce6b314f`）与 `release/PromptNest-Portable-0.9.1-x64.exe`（SHA-256 `d2dea61ac155d64d3fdf5eda7afab7791b8ab4d5e456d2da6d86949ed5393d86`），校验文件 `release/SHA256SUMS-0.9.1.txt`；旧 0.7.x / 0.8.0 / 0.9.0 包保留。测试日志与发行物未纳入 Git。
-- 0.9.1 修改已提交并推送：`3cffc837c876a6c813a9fb5bf383925385f8ed6b`（提交「修复快速调用快捷键切页与托盘复制提示」）；本地 `HEAD` 与 `origin/main` 一致。接手时仍先用 `git status --short --branch` 与 `git ls-remote origin refs/heads/main` 实时核对。
+- 0.9.1 功能提交 `3cffc837c876a6c813a9fb5bf383925385f8ed6b`（「修复快速调用快捷键切页与托盘复制提示」）已推送；其后是文档交接补充提交（`efaba2f` 起）。接手时用 `git log -3 --oneline` 与 `git ls-remote origin refs/heads/main` 实时核对，不要用本文档中的旧哈希判断状态。
 
 ## 未完成事项与下一步第一条指令
 
