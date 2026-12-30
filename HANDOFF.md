@@ -14,7 +14,7 @@
 - 修改 `src/editors.jsx`：`VariableFields` 按变量规则渲染（数字输入、选项下拉、必填标记、错误提示）；新增 `DefinitionRow` / `VariableDefinitions` 规则编辑面板；`PromptEditor.build()` 规范化并校验规则后保存。
 - 修改 `src/detail.jsx`：填写变量按 `unfilledRequired` / `invalidValues` 阻止复制并切到「填写变量」；新增 `VariableSets`（保存 / 套用 / 删除组合）、`VersionDiff`（与当前对比，显示行与字段差异）、`sections` 分段核对（正向 / 负向 / 模型参数，分别复制）、更多操作「加入/移出快速调用」；`saveMeta` 只保存元数据、不打断正在填写的变量值。
 - 修改 `src/main.jsx`：引入 `reuse.css` 与 `QuickCall`，侧栏新增「快速调用」入口，新 route `quick`。
-- 修改 `desktop/main.cjs`：`Tray`、`globalShortcut`、`nativeImage`；新增 `refreshQuickTray` / `installQuickTray` / `notifyQuick`；IPC `quick:list`、`quick:copy`（写剪贴板并记录一次使用）、`quick:settings`（保存 / 清除快捷键，冲突时报错）；`publish()` 后刷新快速调用，启动安装托盘，`will-quit` 注销快捷键并销毁托盘。测试夹具环境不安装托盘。
+- 修改 `desktop/main.cjs`：`Tray`、`globalShortcut`、`nativeImage`；新增 `refreshQuickTray` / `installQuickTray` / `notifyQuick`；IPC `quick:list`、`quick:copy`（写剪贴板并记录一次使用）、`quick:settings`（保存 / 清除快捷键，冲突时报错）；快捷键保存到 `userData/quick-call.json`，启动时 `loadQuickSettings` 重新注册；`publish()` 后刷新快速调用，启动安装托盘，`will-quit` 注销快捷键并销毁托盘。测试夹具环境不安装托盘。
 - 修改 `desktop/preload.cjs`：暴露 `window.nest.quick.{list,copy,settings,onCopied}`。
 - 修改 `package.json` / `package-lock.json`：版本 0.9.0；新增 `test:reuse`；构建 `files` 加入 `src/variable-rules.mjs`、`src/quick-call.mjs`。
 - 新增 `tests/variable-rules.test.mjs`（6 项）、`tests/version-diff.test.mjs`（3 项）、`tests/quick-call.test.mjs`（2 项）、`tests/reuse-desktop.mjs`（6 组真实 Electron PASS）；修改 `tests/release.mjs` 在 asar 文件校验中要求 `src/variable-rules.mjs`、`src/quick-call.mjs`。
@@ -31,7 +31,7 @@
 - `npm run package:win`：重新打包 0.9.0 通过；未配置签名证书，跳过签名；日志 `test-results/0.9.0-package.log`。
 - 设置 `PROMPTNEST_PACKAGE=release/win-unpacked/PromptNest.exe` 后：`test:reuse` 6 组 PASS（`test-results/0.9.0-reuse-package.log`）、`test:desktop` 通过（`0.9.0-desktop-package.log`）、`test:studio`、`test:models`（8 组）、`test:assets`（6 组）、`test:workflow`（12 组）全部 PASS（`0.9.0-*-package.log`）。
 - `npm run test:release`：通过；`app.asar` 两份运行清单及 30 个文件匹配源码和构建产物，Setup 与 Portable 各 22 个解包文件逐字节匹配运行版，文件集合及提权辅助程序一致；日志 `test-results/0.9.0-release.log`。
-- 产物：`release/PromptNest-Setup-0.9.0-x64.exe`（SHA-256 `13821604de34597a02400d3e8768168227fdca88c0e2bbb051aff7d436a41916`）与 `release/PromptNest-Portable-0.9.0-x64.exe`（SHA-256 `71ff62b4dca6f3fdb4735881d1b4359e81ed674fe03fec2125f6619b369facad`），校验文件 `release/SHA256SUMS-0.9.0.txt`；旧 0.7.x / 0.8.0 包保留。测试日志与发行物未纳入 Git。
+- 产物：`release/PromptNest-Setup-0.9.0-x64.exe`（SHA-256 `f850cfc993b8d7fae2a449169023964c88c8afc0a6490fcc34ceb3e53eaea8e5`）与 `release/PromptNest-Portable-0.9.0-x64.exe`（SHA-256 `c1b00812069366db4648b70cac3ddebea964bee4e049de47cb1d19841bb6136b`），校验文件 `release/SHA256SUMS-0.9.0.txt`；旧 0.7.x / 0.8.0 包保留。测试日志与发行物未纳入 Git。
 - 未真实点击系统托盘菜单，也未在真实桌面会话中按全局快捷键（测试进程通过接口验证注册与持久化）；真实服务商模型、真实云盘 / WebDAV、跨电脑迁移仍未验证。没有使用真实 API Key 或用户真实资料库。
 
 ## 未完成事项与下一步第一条指令
@@ -46,6 +46,6 @@
 - 必填或类型不符时复制会被拦截并提示，未设规则的变量仍允许「保留占位符复制」；数字只校验格式，不改写用户输入（`3.0` 等也合法）；选项变量只能选已有选项；`normalizeDefinitions` 只保留仍被正文 / 字段 / 镜头设定引用的变量规则。
 - 变量组合最多 12 组、名称 48 字、值 8000 字；同名组合覆盖旧值，超过 12 组时移除最旧一组。保存组合走 `saveMeta`，不重置正在填写的输入。
 - 版本差异是只读展示，不修改文档；`lineDiff` 用 30000 字符内的行级 LCS（`Uint16Array`），不处理词级差异。
-- 快速调用只读缓存的模板与默认值并写入剪贴板，不发起模型请求；`quick:copy` 会记录一次使用（更新 usage 并触发同步）。托盘菜单在打包版 / 普通开发启动安装，`PROMPTNEST_TEST_PIPE` 测试夹具环境跳过安装；`globalShortcut.unregisterAll()` 在退出时清理。快捷键格式限制为 `[A-Za-z0-9+]+`，冲突或占用会返回错误。
+- 快速调用只读缓存的模板与默认值并写入剪贴板，不发起模型请求；`quick:copy` 会记录一次使用（更新 usage 并触发同步）。托盘菜单在打包版 / 普通开发启动安装，`PROMPTNEST_TEST_PIPE` 测试夹具环境跳过安装；`globalShortcut.unregisterAll()` 在退出时清理。快捷键格式限制为 `[A-Za-z0-9+]+`，冲突或占用会返回错误。快捷键写入 `userData/quick-call.json` 并跨重启恢复（测试已断言）；文件只有快捷键字符串，没有凭据或提示词。
 - 0.9.0 新增 `src/variable-rules.mjs` 与 `src/quick-call.mjs` 被主进程动态导入，必须留在 `package.json build.files`；`tests/release.mjs` 已将其列为 asar 必需文件。`src/QuickCall.jsx` 与 `reuse.css` 只经 Vite 打包进 `dist/`。
 - 不向代码、测试、日志、提交或交接写入真实 key、Token、PEM、个人敏感信息；不访问或修改用户真实资料库。本地未签名测试包不能描述为正式发行。Node.js 要求 >=22.13，本机 npm 工具位于 `E:/AI-code/DevEco Studio/tools/node`。

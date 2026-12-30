@@ -1,7 +1,7 @@
 const { app, BrowserWindow, Menu, ipcMain, dialog, clipboard, safeStorage, session, Tray, globalShortcut, nativeImage } = require('electron')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
-const { writeFile, rename, unlink } = require('node:fs/promises')
+const { writeFile, rename, unlink, readFile: readFileAsync } = require('node:fs/promises')
 const { randomUUID } = require('node:crypto')
 
 const html = path.join(__dirname, '..', 'dist', 'index.html')
@@ -19,6 +19,32 @@ let tray
 let quickEntries = []
 let quickShortcut = ''
 let quickShortcutError = ''
+const quickSettingsFile = () => path.join(app.getPath('userData'), 'quick-call.json')
+let quickShortcutReady = false
+
+function registerQuickShortcut(shortcut) {
+  quickShortcut = ''
+  quickShortcutError = ''
+  if (!shortcut) return
+  try {
+    const ok = globalShortcut.register(shortcut, () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('quick:focus') } })
+    if (ok) quickShortcut = shortcut
+    else quickShortcutError = '这个快捷键已被其他程序占用。'
+  } catch { quickShortcutError = '快捷键格式无效。' }
+}
+
+async function loadQuickSettings() {
+  if (quickShortcutReady) return
+  quickShortcutReady = true
+  try {
+    const saved = JSON.parse(await readFileAsync(quickSettingsFile(), 'utf8'))
+    if (typeof saved.shortcut === 'string' && /^[A-Za-z0-9+]+$/.test(saved.shortcut)) registerQuickShortcut(saved.shortcut)
+  } catch {}
+}
+
+async function saveQuickSettings() {
+  try { await writeFile(quickSettingsFile(), JSON.stringify({ shortcut: quickShortcut }), 'utf8') } catch {}
+}
 
 // Rebuild the tray menu from the current quick-call entries. Entries are
 // rendered from saved templates and default values only; nothing here can
@@ -109,15 +135,8 @@ async function launch() {
       const next = typeof settings.shortcut === 'string' ? settings.shortcut.trim() : ''
       if (next && !/^[A-Za-z0-9+]+$/.test(next)) throw new Error('快捷键格式无效，例如 CommandOrControl+Shift+F9。')
       if (quickShortcut) globalShortcut.unregister(quickShortcut)
-      quickShortcut = ''
-      quickShortcutError = ''
-      if (next) {
-        try {
-          const ok = globalShortcut.register(next, () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('quick:focus') } })
-          if (ok) quickShortcut = next
-          else quickShortcutError = '这个快捷键已被其他程序占用。'
-        } catch { quickShortcutError = '快捷键格式无效，例如 CommandOrControl+Shift+F9。' }
-      }
+      registerQuickShortcut(next)
+      saveQuickSettings().catch(() => {})
       return { shortcut: quickShortcut, error: quickShortcutError }
     }
     return { shortcut: quickShortcut, error: quickShortcutError }
@@ -265,6 +284,7 @@ async function launch() {
   sync.schedule(250)
   installQuickTray()
   await refreshQuickCall().catch(() => {})
+  await loadQuickSettings().catch(() => {})
 }
 
 if (!app.requestSingleInstanceLock()) app.quit()
