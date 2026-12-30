@@ -73,6 +73,10 @@ export function Assets({ notify, back }) {
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState('')
   const [tag, setTag] = useState('')
+  const [alsoTag, setAlsoTag] = useState('')
+  const [sort, setSort] = useState('newest')
+  const [orientation, setOrientation] = useState('')
+  const [minSimilarity, setMinSimilarity] = useState('')
   const [allTags, setAllTags] = useState([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -96,10 +100,12 @@ export function Assets({ notify, back }) {
     } catch (cause) { setError(errorText(cause)) }
   }
 
-  async function refresh(filters = { q: query, kind, tag }) {
+  async function refresh(filters = { q: query, kind, tag, tags: alsoTag ? [alsoTag] : [], orientation, sort }) {
     try {
+      const floor = minSimilarity === '' ? null : Number(minSimilarity)
       const next = await api.assets.list({ ...filters, ...(querySignature ? { signature: querySignature } : {}),
-        ...(similarTo ? { similarTo } : {}) })
+        ...(similarTo ? { similarTo } : {}),
+        ...(querySignature || similarTo ? Number.isFinite(floor) ? { minSimilarity: Math.max(0, Math.min(100, floor)) } : {} : {}) })
       setRows(next)
       setSelected(current => next.find(item => item.id === current?.id) ?? next[0] ?? null)
       setChecked(current => new Set([...current].filter(id => next.some(item => item.id === id))))
@@ -108,9 +114,9 @@ export function Assets({ notify, back }) {
   useEffect(() => { refresh().catch(() => {}) }, [])
   useEffect(() => { loadTagCounts(); api.assets.presets().then(setPresets).catch(() => {}) }, [])
   useEffect(() => {
-    const timer = setTimeout(() => refresh({ q: query, kind, tag }).catch(() => {}), 120)
+    const timer = setTimeout(() => refresh({ q: query, kind, tag, tags: alsoTag ? [alsoTag] : [], orientation, sort }).catch(() => {}), 120)
     return () => clearTimeout(timer)
-  }, [query, kind, tag, querySignature, similarTo])
+  }, [query, kind, tag, alsoTag, orientation, sort, minSimilarity, querySignature, similarTo])
 
   async function addFiles(files) {
     const list = Array.from(files || [])
@@ -139,7 +145,10 @@ export function Assets({ notify, back }) {
       setSignatureLabel(file.name)
       setQuery('')
       setTag('')
+      setAlsoTag('')
       setKind('')
+      setOrientation('')
+      setMinSimilarity('')
       const next = await api.assets.list({ signature })
       setRows(next)
       setSelected(next[0] ?? null)
@@ -157,7 +166,10 @@ export function Assets({ notify, back }) {
       setSignatureLabel(asset.name)
       setQuery('')
       setTag('')
+      setAlsoTag('')
       setKind('')
+      setOrientation('')
+      setMinSimilarity('')
       const next = await api.assets.list({ similarTo: asset.id })
       setRows(next)
       setSelected(next[0] ?? null)
@@ -170,6 +182,7 @@ export function Assets({ notify, back }) {
     setQuerySignature(null)
     setSimilarTo(null)
     setSignatureLabel('')
+    setMinSimilarity('')
   }
 
   async function remove(asset) {
@@ -258,6 +271,23 @@ export function Assets({ notify, back }) {
         <option value="">全部标签</option>
         {allTags.map(item => <option key={item.name} value={item.name}>{item.name} · {item.count}</option>)}
       </select>
+      <select aria-label="同时包含标签" value={alsoTag} onChange={event => setAlsoTag(event.target.value)}>
+        <option value="">不再限标签</option>
+        {allTags.map(item => <option key={item.name} value={item.name}>同时含 {item.name}</option>)}
+      </select>
+      <select aria-label="画面方向" value={orientation} onChange={event => setOrientation(event.target.value)}>
+        <option value="">全部方向</option><option value="landscape">横向</option>
+        <option value="portrait">纵向</option><option value="square">方形</option>
+      </select>
+      <select aria-label="素材排序" value={sort} disabled={similar} title={similar ? '相似结果按相似度排列' : undefined}
+        onChange={event => setSort(event.target.value)}>
+        <option value="newest">最新添加</option><option value="oldest">最早添加</option>
+        <option value="updated">最近更新</option><option value="name">按名称</option>
+        <option value="largest">文件从大到小</option><option value="smallest">文件从小到大</option>
+      </select>
+      {similar && <label className="asset-min-sim">相似度 ≥
+        <input aria-label="最低相似度" type="number" min="0" max="100" step="1" placeholder="0"
+          value={minSimilarity} onChange={event => setMinSimilarity(event.target.value)}/>%</label>}
       <button className="btn small" disabled={busy} onClick={() => searchImage.current.click()}><Images size={15}/>按相似画面查找</button>
       <button className="btn small" disabled={!rows.length} onClick={() => setChecked(new Set(rows.map(item => item.id)))}>全选结果</button>
       {similar && <button className="link" onClick={clearSimilar}>清除相似筛选</button>}

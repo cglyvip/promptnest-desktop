@@ -72,6 +72,25 @@ export function similarAssets(rows, signature, limit = 8, options = {}) {
     .sort((a, b) => a.distance - b.distance).slice(0, Math.max(0, Math.min(2000, limit)))
 }
 
+export const ASSET_ORIENTATIONS = ['landscape', 'portrait', 'square']
+export const ASSET_SORTS = ['newest', 'oldest', 'updated', 'name', 'largest', 'smallest']
+
+// Deterministic local ordering for the ordinary (non-similarity) list view.
+// Missing/unknown sorts fall back to newest so older callers stay unchanged.
+export function sortAssets(sort = 'newest') {
+  const byNewest = (left, right) => right.created_at.localeCompare(left.created_at)
+  const tie = (left, right) => left.id.localeCompare(right.id)
+  const compare = {
+    newest: (left, right) => byNewest(left, right) || tie(left, right),
+    oldest: (left, right) => left.created_at.localeCompare(right.created_at) || tie(left, right),
+    updated: (left, right) => right.updated_at.localeCompare(left.updated_at) || byNewest(left, right) || tie(left, right),
+    name: (left, right) => left.name.localeCompare(right.name, 'zh-CN') || tie(left, right),
+    largest: (left, right) => right.size - left.size || byNewest(left, right) || tie(left, right),
+    smallest: (left, right) => left.size - right.size || byNewest(left, right) || tie(left, right),
+  }[sort] ?? ((left, right) => byNewest(left, right) || tie(left, right))
+  return compare
+}
+
 function publicPrompt(doc, versionId) {
   if (!record(doc)) return null
   const history = versionId && versionId !== 'current'
@@ -248,10 +267,19 @@ export function assets(filename, options = {}) {
       ' length(original) AS originalLength, length(thumb) AS thumbLength FROM assets ORDER BY created_at DESC,id').all()
     const needle = typeof query.q === 'string' ? query.q.trim().toLowerCase().slice(0, 160) : ''
     const kind = ['image', 'video'].includes(query.kind) ? query.kind : ''
+    const orientation = ASSET_ORIENTATIONS.includes(query.orientation) ? query.orientation : ''
+    const sort = ASSET_SORTS.includes(query.sort) ? query.sort : 'newest'
     const tag = typeof query.tag === 'string' ? query.tag.trim() : ''
+    const tags = Array.isArray(query.tags)
+      ? [...new Set(query.tags.filter(item => typeof item === 'string').map(item => item.trim()).filter(Boolean))].slice(0, 24)
+      : []
+    const requiredTags = [...new Set([...(tag ? [tag] : []), ...tags])]
     let visible = rows.filter(row => {
       if (kind && row.kind !== kind) return false
-      if (tag && !(row.tags ? JSON.parse(row.tags) : []).includes(tag)) return false
+      if (orientation === 'landscape' && !(row.width > row.height)) return false
+      if (orientation === 'portrait' && !(row.width < row.height)) return false
+      if (orientation === 'square' && row.width !== row.height) return false
+      if (requiredTags.length && !requiredTags.every(name => (row.tags ? JSON.parse(row.tags) : []).includes(name))) return false
       if (!needle) return true
       const prompt = row.prompt ? JSON.parse(row.prompt) : null
       return [row.name, row.origin, row.kind === 'image' ? '图片' : '视频', ...(row.tags ? JSON.parse(row.tags) : []),
@@ -282,6 +310,8 @@ export function assets(filename, options = {}) {
         similarity, rows.length || 1, { exclude, minSimilarity })
       for (const item of matches) scores.set(item.id, item.similarity)
       visible = visible.filter(row => scores.has(row.id)).sort((a, b) => scores.get(b.id) - scores.get(a.id)).slice(0, limit)
+    } else {
+      visible = [...visible].sort(sortAssets(sort))
     }
     return visible.map(row => publicMeta({ ...row, hasOriginal: row.originalLength > 0, hasThumb: row.thumbLength > 0,
       similarity: scores.get(row.id) }))

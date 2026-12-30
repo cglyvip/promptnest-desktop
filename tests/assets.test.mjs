@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import {
-  assets, decodeAssetPack, encodeAssetPack, signatureDistance, similarAssets, validSignature,
+  assets, decodeAssetPack, encodeAssetPack, signatureDistance, similarAssets, sortAssets, validSignature,
 } from '../desktop/assets.mjs'
 import { averageHash, colorSignature, mergeSignatures } from '../src/asset-signature.mjs'
 
@@ -420,4 +420,47 @@ test('asset pack export combines model presets by public kind and name without l
   assert.equal(decoded.presets.length, 2)
   assert.equal(decoded.presets.find(preset => preset.kind === 'text').base, 'https://new.example/v1')
   assert.equal(decoded.presets.find(preset => preset.kind === 'image').model, 'image-model')
+})
+
+test('asset list sorts by date, name and size and ignores unknown sorts', async t => {
+  const { store } = await setup(t)
+  const wide = store.add({ name: '乙-宽.png', original: png, thumb: png, width: 400, height: 200, tags: ['横'] }).asset
+  const tall = store.add({ name: '甲-竖.png', original: Buffer.concat([png, Buffer.from([1])]), thumb: png,
+    width: 200, height: 400, tags: ['竖'] }).asset
+  const square = store.add({ name: '丙-方.png', original: Buffer.concat([png, Buffer.from([1, 2, 3])]), thumb: png,
+    width: 300, height: 300, tags: ['方'] }).asset
+  assert.deepEqual(store.list({ sort: 'newest' }).map(row => row.id), [square.id, tall.id, wide.id])
+  assert.deepEqual(store.list({ sort: 'oldest' }).map(row => row.id), [wide.id, tall.id, square.id])
+  assert.deepEqual(store.list({ sort: 'name' }).map(row => row.name), ['丙-方.png', '甲-竖.png', '乙-宽.png'])
+  assert.deepEqual(store.list({ sort: 'largest' }).map(row => row.id), [square.id, tall.id, wide.id])
+  assert.deepEqual(store.list({ sort: 'smallest' }).map(row => row.id), [wide.id, tall.id, square.id])
+  assert.deepEqual(store.list({ sort: 'nonsense' }).map(row => row.id), store.list({}).map(row => row.id))
+  assert.equal(store.list({ sort: 'name' })[0].name, '丙-方.png')
+})
+
+test('asset list filters by orientation and requires every requested tag', async t => {
+  const { store } = await setup(t)
+  const wide = store.add({ name: '宽.png', original: png, thumb: png, width: 400, height: 200, tags: ['暖色', '封面'] }).asset
+  const tall = store.add({ name: '高.png', original: Buffer.concat([png, Buffer.from([1])]), thumb: png,
+    width: 200, height: 400, tags: ['暖色'] }).asset
+  const square = store.add({ name: '方.png', original: Buffer.concat([png, Buffer.from([2])]), thumb: png,
+    width: 300, height: 300, tags: ['暖色', '封面', '夜景'] }).asset
+  assert.deepEqual(store.list({ orientation: 'landscape' }).map(row => row.id), [wide.id])
+  assert.deepEqual(store.list({ orientation: 'portrait' }).map(row => row.id), [tall.id])
+  assert.deepEqual(store.list({ orientation: 'square' }).map(row => row.id), [square.id])
+  assert.equal(store.list({ orientation: 'diagonal' }).length, 3)
+  assert.deepEqual(store.list({ tag: '暖色', tags: ['封面'] }).map(row => row.id).sort(), [wide.id, square.id].sort())
+  assert.deepEqual(store.list({ tags: ['封面', '夜景'] }).map(row => row.id), [square.id])
+  assert.equal(store.list({ tags: ['封面', '没有这个标签'] }).length, 0)
+  assert.equal(store.list({ tag: '暖色', orientation: 'landscape' }).length, 1)
+  assert.equal(store.list({ tag: '暖色', tags: ['暖色', '暖色'] }).length, 3, 'duplicate tags collapse')
+  assert.equal(store.list({ tags: 'not-an-array' }).length, 3, 'malformed tags are ignored')
+})
+
+test('asset sort helper is deterministic and keeps newest order for ties', () => {
+  const at = (id, date, name, size) => ({ id, created_at: date, updated_at: date, name, size })
+  const rows = [at('b', '2025-01-01T00:00:00.000Z', 'B', 10), at('a', '2025-01-01T00:00:00.000Z', 'A', 10)]
+  assert.deepEqual([...rows].sort(sortAssets('newest')).map(row => row.id), ['a', 'b'])
+  assert.deepEqual([...rows].sort(sortAssets('smallest')).map(row => row.id), ['a', 'b'])
+  assert.deepEqual([...rows].sort(sortAssets('unknown')).map(row => row.id), ['a', 'b'])
 })
