@@ -5,6 +5,7 @@ import { Readable } from 'node:stream'
 import { endpoint, providers, localService } from '../src/providers.mjs'
 import { agnesImageModels, agnesVideoModels, agnesSites, flash, flashSpec, flashBody, mediaLink } from '../src/agnes.mjs'
 import { RATIOS } from '../src/shot-schema.mjs'
+import { streamText, StreamTextError } from './text-stream.mjs'
 
 const MiB = 1024 * 1024
 export class ModelError extends Error {
@@ -132,6 +133,7 @@ export function prepare(config, input) {
       check(Number.isSafeInteger(value) && value >= 1 && value <= 65536, '最大输出 token 请填 1 至 65536 的整数，或留空。')
       textOptions.maxTokens = value
     }
+    if (input.stream === true) textOptions.stream = true
   }
   if (protocol === 'agnes') {
     try {
@@ -203,11 +205,13 @@ function textBody(config, spec, frames) {
     const system = chat.filter(m => m.role === 'system').map(m => m.content).join('\n\n')
     if (system) body.system = system
     if (spec.temperature != null) body.temperature = spec.temperature
+    if (spec.stream) body.stream = true
     return body
   }
   const body = protocol === 'responses' ? { model, input: messages, store: false } : { model, messages }
   if (spec.temperature != null) body.temperature = spec.temperature
   if (spec.maxTokens != null) body[protocol === 'responses' ? 'max_output_tokens' : 'max_completion_tokens'] = spec.maxTokens
+  if (spec.stream) body.stream = true
   return body
 }
 export function build(config, spec, frames = {}) {
@@ -415,6 +419,41 @@ export function client(config, vault, stop, download = publicAsset) {
         path = '/models?' + new URLSearchParams({ [protocol === 'gemini' ? 'pageToken' : 'after_id']: cursor })
       }
       return [...ids]
+    },
+    // Streaming text only. The complete text is still validated before it is
+    // returned; deltas are an interface for display, never the final record.
+    async stream(spec, frames, onDelta) {
+      check(kind === 'text' && spec.stream === true, '当前请求不是流式文本任务。')
+      const signal = timeout(300000)
+      const response = await accept(await call(endpoint(config, spec.first, true), signal, build(config, spec, frames)))
+      if (!/^text\/event-stream\b/i.test(response.headers.get('content-type') || '')) {
+        await response.body?.cancel()
+        throw new ModelError('服务未返回流式响应，请确认该协议支持逐段输出，或取消「逐段显示回复」后重试。')
+      }
+      // Hold back only the suffix that is a prefix of the credential. That is
+      // the smallest buffer that still guarantees a split credential can never
+      // reach the renderer.
+      let held = ''
+      const emit = key ? delta => {
+        held += delta
+        if (held.includes(key)) throw new ModelError('返回内容异常，已停止保存。')
+        let overlap = Math.min(held.length, key.length - 1)
+        while (overlap > 0 && !key.startsWith(held.slice(-overlap))) overlap--
+        const safe = held.length - overlap
+        if (safe > 0) { onDelta(held.slice(0, safe)); held = held.slice(safe) }
+      } : onDelta
+      try {
+        const text = await streamText(protocol, response, emit, {
+          complete: protocol === 'responses' ? value => textResult('responses', value ?? {}) : undefined,
+        })
+        check(!key || !text.includes(key), '返回内容异常，已停止保存。')
+        if (key && held) onDelta(held)
+        return text
+      } catch (error) {
+        if (key && held && !held.includes(key)) onDelta(held)
+        if (error instanceof StreamTextError) throw new ModelError(error.message, error.terminal)
+        throw error
+      }
     },
     async run(spec, frames, remote, remember, taskId) {
       const signal = timeout(remote ? 120000 : 300000)

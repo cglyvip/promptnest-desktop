@@ -16,6 +16,7 @@ function binding(config) {
 }
 const uncertain = '未取得完整结果，服务商仍可能计费。请先核对平台记录，软件不会重新提交。'
 const interrupted = '查询已中断。可继续查询已有任务，不会重新提交。'
+const streamStopped = '已停止本机等待，服务商可能仍在生成和计费。'
 
 // This file is independent of library.sqlite. No sync, export or import code
 // opens it. The remote ID is committed before polling or fetching a result.
@@ -25,6 +26,7 @@ export function generation(filename, vault, notify, { interval, maxPoll, downloa
     'CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, summary TEXT NOT NULL, request TEXT NOT NULL, result TEXT, media BLOB)')
   const credentials = credentialProvider(db, vault)
   const active = new Map()
+  const drafts = new Map()
   let closed = false
   function checkKind(kind) {
     if (!Object.hasOwn(kinds, kind)) throw new Error('未知的接口类型。')
@@ -45,7 +47,8 @@ export function generation(filename, vault, notify, { interval, maxPoll, downloa
   function detail(id) {
     const row = db.prepare('SELECT summary, request, result FROM jobs WHERE id=?').get(id)
     if (!row) throw new Error('本机找不到该生成记录。')
-    return { ...JSON.parse(row.summary), request: JSON.parse(row.request), text: row.result }
+    return { ...JSON.parse(row.summary), request: JSON.parse(row.request),
+      text: drafts.has(id) ? drafts.get(id) : row.result }
   }
   function asset(id) {
     const { ext } = detail(id)
@@ -59,12 +62,13 @@ export function generation(filename, vault, notify, { interval, maxPoll, downloa
     Object.assign(job, changes)
     notify(job.id)
   }
-  for (const row of db.prepare('SELECT summary FROM jobs').all()) {
+  for (const row of db.prepare('SELECT summary, result FROM jobs').all()) {
     const job = JSON.parse(row.summary)
     if (job.state === 'uploading') {
       update(job, { state: 'failed', error: '中转中断，部分素材可能已上传，未提交视频生成。' })
     } else if (['sending', 'running'].includes(job.state)) {
-      update(job, { state: job.remote ? 'paused' : 'unknown', error: job.remote ? interrupted : uncertain })
+      update(job, { state: job.remote ? 'paused' : 'unknown', error: job.remote ? interrupted :
+        uncertain + (row.result ? '已收下的部分文字保存在本机。' : '') })
     }
   }
   function ensureIdle() {
@@ -139,6 +143,38 @@ export function generation(filename, vault, notify, { interval, maxPoll, downloa
     })
     return job.id
   }
+  async function stream(job, config, spec, frames) {
+    const controller = new AbortController()
+    active.set(job.id, controller)
+    const signal = controller.signal
+    let text = ''
+    let lastSaved = 0
+    const persist = () => db.prepare('UPDATE jobs SET result=? WHERE id=?').run(text, job.id)
+    const onDelta = delta => {
+      if (closed || signal.aborted) return
+      text += delta
+      drafts.set(job.id, text)
+      if (Date.now() - lastSaved >= 500) { lastSaved = Date.now(); persist() }
+      notify(job.id)
+    }
+    try {
+      update(job, { state: 'running' })
+      const api = client(config, vault, signal, download)
+      const complete = await api.stream(spec, frames, onDelta)
+      if (closed) return
+      const summary = { ...job, state: 'done', error: '', progress: 100 }
+      db.prepare('UPDATE jobs SET summary=?, result=? WHERE id=?').run(JSON.stringify(summary), complete, job.id)
+      drafts.delete(job.id)
+      notify(job.id)
+    } catch (err) {
+      if (closed) return
+      if (text) persist()
+      const failed = !signal.aborted && err.terminal === true
+      const reason = signal.aborted ? streamStopped : describe(err)
+      update(job, { state: failed ? 'failed' : 'unknown', error: reason + (text ? '已收下的部分文字保存在本机。' : '') +
+        (failed ? '' : signal.aborted ? '请先核对平台记录。' : uncertain) })
+    } finally { active.delete(job.id) }
+  }
   return {
     configList, history, detail, asset,
     importPreset: credentials.importPreset,
@@ -196,12 +232,20 @@ export function generation(filename, vault, notify, { interval, maxPoll, downloa
       if (spec.localCount && !input.relayRevision) throw new Error('请先确认中转本机素材。')
       const job = {
         id: randomUUID(), kind, model, base, protocol, path, ...binding(config), state: spec.localCount ? 'uploading' : 'sending',
+        ...(spec.stream ? { stream: true } : {}),
         title: String(input.title || '自由创作').slice(0, 150), at: Date.now(),
         source: String(input.source || '').slice(0, 200),
       }
       db.prepare('INSERT INTO jobs(id,summary,request) VALUES(?,?,?)').run(job.id, JSON.stringify(job), JSON.stringify(spec))
       const { first, last, images, audios, attachments } = input
-      return start(job, config, spec, { first, last, images, audios, attachments }, input.relayRevision)
+      const payload = { first, last, images, audios, attachments }
+      if (spec.stream) {
+        stream(job, config, spec, payload).catch(() => {
+          if (!closed) notify(job.id, '生成状态无法存盘，请检查磁盘并核对平台记录。')
+        })
+        return job.id
+      }
+      return start(job, config, spec, payload, input.relayRevision)
     },
     stop(id) {
       const controller = active.get(id)
@@ -225,12 +269,18 @@ export function generation(filename, vault, notify, { interval, maxPoll, downloa
     },
     remove(id) {
       if (active.has(id)) throw new Error('请先停止等待。')
+      drafts.delete(id)
       db.prepare('DELETE FROM jobs WHERE id=?').run(id)
       notify(id)
     },
     close() {
+      if (closed) return
       closed = true
       for (const controller of active.values()) controller.abort()
+      for (const [id, text] of drafts) {
+        try { db.prepare('UPDATE jobs SET result=? WHERE id=?').run(text, id) } catch {}
+      }
+      drafts.clear()
       db.close()
     },
   }

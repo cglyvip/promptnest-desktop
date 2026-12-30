@@ -60,7 +60,7 @@ async function setup(t, options = {}) {
   restart()
   const key = randomBytes(32).toString('hex')
   const { revision } = ai.save({ ...video, key }).video
-  return { ai, key, file, revision, calls, bodies, replies, restart, settled }
+  return { ai, key, file, revision, calls, bodies, replies, restart, settled, events }
 }
 
 test('A lost POST response remains uncertain after restart and cannot be resumed or replayed', async t => {
@@ -284,4 +284,102 @@ test('Named model changes invalidate old confirmations and cannot mutate an acti
   await settled(id)
   assert.equal(ai.usePreset(second.presetId).text.model, 'vision-test')
   assert.ok(!JSON.stringify(ai.presets()).includes(key) && !JSON.stringify(ai.configList()).includes('encrypted'))
+})
+
+const chatDelta = text => 'data: ' + JSON.stringify({ choices: [{ delta: text == null ? {} : { content: text } }] }) + '\n\n'
+const chatStop = 'data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n'
+
+// A readable stream controlled by the test. The first pieces are delivered
+// immediately; `release()` pushes the rest, and aborting rejects the read with
+// the same AbortError a real fetch body produces.
+function controlledStream(t, initial, rest = [], { keepOpen = false } = {}) {
+  const encoder = new TextEncoder()
+  let controller
+  let onAbort
+  const body = new ReadableStream({
+    start(value) { controller = value; for (const piece of initial) value.enqueue(encoder.encode(piece)) },
+    cancel() { onAbort?.() },
+  }, { highWaterMark: 16 })
+  return {
+    response: new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }),
+    release() {
+      for (const piece of rest) controller.enqueue(encoder.encode(piece))
+      if (!keepOpen) controller.close()
+    },
+    abort() { onAbort?.() },
+    bind(signal) {
+      onAbort = () => {
+        try { controller.error(signal.reason ?? new DOMException('Aborted', 'AbortError')) } catch {}
+      }
+      if (signal.aborted) onAbort()
+      else signal.addEventListener('abort', onAbort, { once: true })
+    },
+  }
+}
+
+async function textSetup(t) {
+  const result = await setup(t)
+  const { text: config } = result.ai.save({ kind: 'text', protocol: 'chat', base: 'https://text.test/v1', model: 'stream-test', key: result.key })
+  return { ...result, config }
+}
+
+test('A streamed text job only becomes done after a complete response and saves the joined text', async t => {
+  const { ai, config, replies, bodies, settled, restart } = await textSetup(t)
+  replies.push(new Response(chatDelta('你好') + chatDelta('，世界') + chatStop, { headers: { 'Content-Type': 'text/event-stream' } }))
+  const id = ai.submit({ kind: 'text', revision: config.revision, prompt: '问候', stream: true })
+  const job = await settled(id)
+  assert.equal(job.state, 'done')
+  assert.equal(job.text, '你好，世界')
+  assert.equal(job.request.stream, true)
+  assert.equal(bodies[0].stream, true)
+  assert.deepEqual(restart().detail(id), job)
+})
+
+test('A stream cut off before completion is uncertain, keeps partial text and never retries', async t => {
+  const { ai, config, replies, calls, settled, restart, events } = await textSetup(t)
+  const source = controlledStream(t, [chatDelta('第一段'), chatDelta('第二段')])
+  replies.push(source.response)
+  const id = ai.submit({ kind: 'text', revision: config.revision, prompt: '长文', stream: true })
+  while (ai.detail(id).text !== '第一段第二段') await once(events, 'change')
+  source.release()
+  const job = await settled(id)
+  assert.equal(job.state, 'unknown')
+  assert.equal(job.text, '第一段第二段')
+  assert.match(job.error, /保存/)
+  assert.equal(restart().detail(id).text, '第一段第二段')
+  assert.equal(restart().detail(id).state, 'unknown')
+  assert.equal(calls.length, 1)
+  assert.throws(() => restart().resume(id, config.revision), /没有可继续查询/)
+})
+
+test('Stopping a stream keeps received partial text and marks the job uncertain', async t => {
+  const { ai, config, replies, settled, events, restart } = await textSetup(t)
+  const source = controlledStream(t, [chatDelta('已收到'), chatDelta('的片段'), chatDelta('继续中')], [], { keepOpen: true })
+  replies.push((signal) => { source.bind(signal); return source.response })
+  const id = ai.submit({ kind: 'text', revision: config.revision, prompt: '长文', stream: true })
+  while (!(ai.detail(id).text || '').includes('继续中')) await once(events, 'change')
+  ai.stop(id)
+  const job = await settled(id)
+  assert.equal(job.state, 'unknown')
+  assert.equal(job.text, '已收到的片段继续中')
+  assert.match(job.error, /停止本机等待/)
+  assert.equal(restart().detail(id).state, 'unknown')
+  assert.equal(restart().detail(id).text, '已收到的片段继续中')
+})
+
+test('Closing the app during a stream persists the received text and reopening never resumes it', async t => {
+  const { ai, config, replies, events, file } = await textSetup(t)
+  const source = controlledStream(t, [chatDelta('关闭前已收到')], [], { keepOpen: true })
+  replies.push((signal) => { source.bind(signal); return source.response })
+  const id = ai.submit({ kind: 'text', revision: config.revision, prompt: '长文', stream: true })
+  while (ai.detail(id).text !== '关闭前已收到') await once(events, 'change')
+  ai.close()
+  const reopened = generation(file, {
+    isEncryptionAvailable: () => true, encryptString: () => Buffer.from('x'), decryptString: () => { throw new Error('unused') },
+  }, () => {})
+  const job = reopened.detail(id)
+  assert.equal(job.state, 'unknown')
+  assert.equal(job.text, '关闭前已收到')
+  assert.match(job.error, /部分文字/)
+  reopened.close()
 })

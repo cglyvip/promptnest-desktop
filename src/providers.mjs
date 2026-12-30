@@ -19,9 +19,9 @@ export const textProtocolInfo = {
   anthropic: { base: 'https://api.anthropic.com/v1', help: '使用 Claude Messages；程序发送 x-api-key 和 Anthropic 版本头。' },
   gemini: { base: 'https://generativelanguage.googleapis.com/v1beta', help: '使用 Gemini 原生接口；程序发送 x-goog-api-key，不在链接内携带密钥。' },
 }
-export function endpoint(config, first = false) {
+export function endpoint(config, first = false, stream = false) {
   if (config.protocol === 'images' && first) return '/images/edits'
-  if (config.protocol === 'gemini') return '/models/' + encodeURIComponent(config.model) + ':generateContent'
+  if (config.protocol === 'gemini') return '/models/' + encodeURIComponent(config.model) + (stream ? ':streamGenerateContent?alt=sse' : ':generateContent')
   return config.protocol === 'json' && config.path || providers[config.protocol].path
 }
 export function localService(url) {

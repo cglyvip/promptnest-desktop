@@ -95,7 +95,7 @@ Agnes 国内站和国际站使用独立的凭证池。每个站点可以保存�
 ## 下一阶段
 
 1. **跨设备体验**　对真实云盘和 HTTPS 部署持续验证，增加同步文件归并和更细的冲突合并。托管账号、设备授权和团队空间按需要立项，先明确数据归属和访问权限。
-2. **模型接口扩展**　按选定服务的实际需求继续验证模型兼容性，逐项扩展结构化输出、流式响应与其他协议参数。
+2. **模型接口扩展**　按选定服务的实际需求继续验证模型兼容性，逐项扩展结构化输出与其他协议参数（流式文字响应已于 0.11.0 实现）。
 3. **素材检索增强**　按需扩展标签编辑、批量整理和更丰富的相似检索；仍保持本机优先，不把素材字节写入提示词同步。
 
 ### 0.9.0 更细的复用控制
@@ -121,6 +121,14 @@ Agnes 国内站和国际站使用独立的凭证池。每个站点可以保存�
 选中带视觉签名的素材可直接点「在本库找相似画面」，用已保存的签名检索（`similarTo`，默认最多 8 条、上限 50 条），结果不含该素材本身，可与类型、标签条件叠加。`list` 新增 `tag`、`similarTo`、`limit`、`minSimilarity` 参数，返回 `hasSignature`。标签与 `updatedAt` 仍随 `.pnas` 迁移包往返，不进入提示词同步或 JSON 备份。
 
 验收覆盖：`tests/asset-tags.test.mjs` 标签解析/去重/上限纯函数；`tests/assets.test.mjs` 精确标签筛选与计数、批量添加/移除与无变化跳过、无效编号整批回滚、库内相似的排除/限量/筛选叠加；`tests/assets-desktop.mjs` 在隔离真实 Electron 窗口中走编辑标签、标签筛选、复选多选、批量添加与移除、库内找相似、空输入与超长标签报错、重启持久化，以及 960×640 带批量条的无横向溢出布局。
+
+### 0.11.0 流式文字响应
+
+文本页在「文字生成参数（可选）」里新增「逐段显示回复」，默认不勾选，旧请求格式不变。勾选后，Chat Completions、Responses、Anthropic Messages 在请求体加 `stream: true`，Google Gemini 改用 `/models/{model}:streamGenerateContent?alt=sse`。新增的 `desktop/text-stream.mjs` 逐块解析 SSE 并分别校验四种协议的文本增量：Chat 只接受 `choices[0].delta.content` 的文字并须 `finish_reason: stop`；Responses 接受 `response.output_text.delta` 且须收到 `response.completed` 后用原有校验核对最终对象；Anthropic 读取 `text_delta`、忽略思考块、多个文字块之间用换行衔接并须 `end_turn`/`stop_sequence`；Gemini 忽略思考片段并须 `finishReason: STOP`。工具调用、拒绝、截断、空回复、无法识别的数据都会给出明确提示而不是当成成功。
+
+流式期间结果页逐段显示已收文字、字数与「正在逐段接收回复…」，滚动跟随；完成前复制、存入提示词库、继续对话、新对话等动作禁用。服务返回非 `text/event-stream` 时提示「服务未返回流式响应」且不自动改用完整请求重试。`desktop/generation.mjs` 的流式任务只有在完整响应通过校验后才记为完成并落盘最终文字；停止、断线、关闭应用时已收到的文字会保存并在结果页保留，状态为「结果待核实」，不会自动重发或续传。凭据若出现在回复中（即使跨增量拆分）会停止保存。
+
+验收覆盖：`tests/text-stream.test.mjs` 的 SSE 解析与四协议增量/结束/异常单测；`tests/inference.test.mjs` 的请求体与端点、流式不重试、凭据拦截单测；`tests/generation.test.mjs` 的完成、截断、停止、关闭重启任务状态单测；`tests/text-stream-desktop.mjs` 在隔离真实 Electron 窗口经临时 TLS 命名管道验证逐段显示、完成前动作锁定、停止、断线、重启后保留已收文字且单次请求、四种协议与未勾选时不发送 `stream`，并做 960×640 布局检查。真实服务商流式格式兼容性、额度与计费不在离线验收范围内。
 
 ## 技术边界
 

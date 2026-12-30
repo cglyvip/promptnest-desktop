@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { client, describe, ModelError, prepare, profile } from '../desktop/inference.mjs'
+import { build, client, describe, ModelError, prepare, profile } from '../desktop/inference.mjs'
 import { flash } from '../src/agnes.mjs'
-import { providers } from '../src/providers.mjs'
+import { endpoint, providers } from '../src/providers.mjs'
 
 const base = 'https://models.test/v1'
 const png = await readFile(new URL('../src/mark.png', import.meta.url))
@@ -33,7 +33,10 @@ function fixture(t, protocol, extras = {}) {
   }
   t.mock.method(globalThis, 'fetch', async (url, { headers, method, body, redirect }) => {
     assert.equal(redirect, 'manual')
-    assert.ok(headers.Authorization === 'Bearer ' + input.key, 'Wrong model credentials')
+    const authorized = protocol === 'anthropic' ? headers['x-api-key'] === input.key
+      : protocol === 'gemini' ? headers['x-goog-api-key'] === input.key
+      : headers.Authorization === 'Bearer ' + input.key
+    assert.ok(authorized, 'Wrong model credentials')
     calls.push({ url, method, body })
     return reply()
   })
@@ -43,7 +46,7 @@ function fixture(t, protocol, extras = {}) {
     return reply()
   })
   const run = (fields = {}, remote) => api.run(prepare(config, { prompt, ...fields }), fields, remote, id => ids.push(id))
-  return { calls, replies, api, assets, ids, run, key: input.key }
+  return { calls, replies, api, assets, ids, run, config, key: input.key }
 }
 
 test('Model settings reuse credentials only for the same base and allow anonymous loopback', () => {
@@ -273,4 +276,81 @@ test('Model errors keep server bodies private and never retry a generation reque
   await assert.rejects(run(), /有效 JSON/)
   await assert.rejects(run(), ModelError)
   assert.deepEqual(calls.map(call => call.method), ['POST', 'POST', 'POST'])
+})
+
+function sse(chunks) {
+  const encoder = new TextEncoder()
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
+      controller.close()
+    },
+  }), { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } })
+}
+
+const streamed = {
+  chat: ['data: {"choices":[{"delta":{"content":"第一段"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"第二段"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'],
+  responses: ['event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"第一段"}\n\n',
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"第二段"}\n\n',
+    'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","output":[{"content":[{"type":"output_text","text":"第一段第二段"}]}]}}\n\n'],
+  anthropic: ['data: {"type":"content_block_start","content_block":{"type":"text","text":""}}\n\n',
+    'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"第一段"}}\n\n',
+    'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"第二段"}}\n\n',
+    'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n',
+    'data: {"type":"message_stop"}\n\n'],
+  gemini: ['data: {"candidates":[{"content":{"parts":[{"text":"第一段"}]}}]}\n\n',
+    'data: {"candidates":[{"content":{"parts":[{"text":"第二段"}]},"finishReason":"STOP"}]}\n\n'],
+}
+
+for (const protocol of ['chat', 'responses', 'anthropic', 'gemini']) {
+  test(protocol + ' streaming sets stream true, uses the stream endpoint and returns the joined deltas', async t => {
+    const { api, replies, calls, config } = fixture(t, protocol)
+    replies.push(sse(streamed[protocol]))
+    const deltas = []
+    const input = { prompt, stream: true }
+    const text = await api.stream(prepare(config, input), {}, delta => deltas.push(delta))
+    assert.equal(text, '第一段第二段')
+    assert.equal(deltas.join(''), '第一段第二段')
+    assert.equal(calls.length, 1)
+    const body = JSON.parse(calls[0].body)
+    if (protocol === 'gemini') {
+      assert.equal(calls[0].url, base + '/models/demo:streamGenerateContent?alt=sse')
+      assert.ok(!Object.hasOwn(body, 'stream'))
+    } else assert.equal(body.stream, true)
+  })
+  test(protocol + ' non-streaming requests never set stream and keep the complete endpoint', () => {
+    const config = profile(settings(protocol), null, vault)
+    const spec = prepare(config, { prompt })
+    assert.ok(!Object.hasOwn(spec, 'stream'))
+    assert.ok(!Object.hasOwn(build(config, spec), 'stream'))
+    assert.equal(endpoint(config, false, false), protocol === 'gemini' ? '/models/demo:generateContent' : providers[protocol].path)
+  })
+}
+
+test('Streaming text requires an event-stream response and never retries or falls back to JSON', async t => {
+  const { api, replies, calls } = fixture(t, 'chat')
+  const config = profile(settings('chat'), null, vault)
+  replies.push(Response.json({ choices: [{ message: { content: '完整但不能当流式' } }] }))
+  await assert.rejects(api.stream(prepare(config, { prompt, stream: true }), {}, () => {}), /流式响应/)
+  assert.equal(calls.length, 1)
+  assert.equal(JSON.parse(calls[0].body).stream, true)
+})
+
+test('Streaming stops the response when a reflected credential is split across deltas', async t => {
+  const { api, replies, key } = fixture(t, 'chat')
+  const config = profile(settings('chat'), null, vault)
+  const half = Math.floor(key.length / 2)
+  replies.push(sse(['data: ' + JSON.stringify({ choices: [{ delta: { content: '前缀' + key.slice(0, half) } }] }) + '\n\n',
+    'data: ' + JSON.stringify({ choices: [{ delta: { content: key.slice(half) + '后缀' } }] }) + '\n\n']))
+  const deltas = []
+  await assert.rejects(api.stream(prepare(config, { prompt, stream: true }), {}, delta => deltas.push(delta)), /返回内容异常/)
+  assert.ok(!deltas.join('').includes(key.slice(0, 8)))
+})
+
+test('Streaming requires the stream flag before sending', async t => {
+  const { api, calls } = fixture(t, 'chat')
+  const config = profile(settings('chat'), null, vault)
+  await assert.rejects(api.stream(prepare(config, { prompt }), {}, () => {}), /流式文本/)
+  assert.deepEqual(calls, [])
 })

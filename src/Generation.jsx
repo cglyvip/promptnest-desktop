@@ -31,6 +31,7 @@ const params = spec => [flash.modes[spec.mode], spec.imageCount && spec.imageCou
   spec.audioCount && spec.audioCount + ' 段音频', spec.localCount && spec.localCount + ' 个中转文件',
   spec.attachments?.length && spec.attachments.length + ' 张理解图片',
   spec.temperature != null && '温度 ' + spec.temperature, spec.maxTokens && '最多 ' + spec.maxTokens + ' tokens',
+  spec.stream && '逐段显示',
   spec.seed != null && '种子 ' + spec.seed, spec.size, spec.ratio, spec.seconds && spec.seconds + ' 秒', spec.first && '首帧', spec.last && '尾帧'].filter(Boolean).join(' · ')
 function init(seed) {
   return {
@@ -38,6 +39,7 @@ function init(seed) {
     kind: seed.kind || 'text', prompt: seed.prompt || '', messages: seed.messages || null, size: '', seconds: seed.seconds || '',
     ratio: seed.ratio || '',
     attachments: seed.attachments || [], missingAttachments: [], systemPrompt: '', temperature: '', maxTokens: '',
+    stream: false,
     useFirst: !!seed.first && seed.kind !== 'text', useLast: !!seed.last && seed.kind === 'video',
   }
 }
@@ -96,7 +98,7 @@ function Request({ form, set, choose, configs, configure, frames, selectFrame, n
     <KindTabs kind={kind} configs={configs} disabled={busy} choose={choose}/>
     <div className="ai-target">
       <div>{config ? <><strong>{config.model}</strong>
-        <small>{providers[config.protocol].name} · {config.base}{endpoint(config, first)}</small></> :
+        <small>{providers[config.protocol].name} · {config.base}{endpoint(config, first, form.stream === true)}</small></> :
         <><strong>尚未设置{kinds[kind]}接口</strong><small>先填写服务地址、模型 ID 和密钥，再提交生成。</small></>}</div>
       <button className="btn small" disabled={busy} onClick={configure}><Settings2 size={15}/>接口设置</button>
     </div>
@@ -119,7 +121,10 @@ function Request({ form, set, choose, configs, configure, frames, selectFrame, n
           value={form.temperature} placeholder="按模型默认" onChange={event => set({ temperature: event.target.value })}/></label>
         <label className="field">输出上限（tokens）<input type="number" aria-label="文字输出上限" min="1" max="65536" step="1"
           value={form.maxTokens} placeholder="按模型默认" onChange={event => set({ maxTokens: event.target.value })}/></label>
-      </div><p className="hint">留空使用模型默认值。部分推理模型不接受随机程度参数，请按服务商要求填写。</p></details>
+      </div>
+      <label className="check"><input type="checkbox" aria-label="逐段显示回复" checked={form.stream === true}
+        onChange={event => set({ stream: event.target.checked })}/>逐段显示回复</label>
+      <p className="hint">留空使用模型默认值。部分推理模型不接受随机程度参数，请按服务商要求填写。逐段显示需服务商支持所选文本协议的流式响应；关闭时收到完整回复后一次显示。</p></details>
     </>}
     {draft && <FlashFields {...{ form, set, draft, insert }} select={selectAsset}/>}
     {!draft && kind !== 'text' && <>
@@ -172,8 +177,13 @@ function Result({ job, file, usePrompt, apply, action, archive, saved, busy, stu
   const url = useObjectUrl(file)
   const [extract, setExtract] = useState(false)
   const [decode, setDecode] = useState('')
+  const answer = useRef(null)
   const { kind, request, text } = job
   const Icon = icons[kind]
+  const streaming = running(job) && job.stream === true
+  useEffect(() => {
+    if (streaming && answer.current) answer.current.scrollTop = answer.current.scrollHeight
+  }, [text, streaming])
   return <>
     <div className="ai-result-title">
       <span className={'ai-icon ' + kind}><Icon size={19}/></span>
@@ -183,21 +193,22 @@ function Result({ job, file, usePrompt, apply, action, archive, saved, busy, stu
     {job.remote && <div className="ai-id">{job.protocol === 'agnes' ? '视频编号' : '任务编号'}　{job.remote}
       {job.taskId && <>　任务编号　{job.taskId}</>}
       {job.protocol === 'agnes' && <button className="link" onClick={() => action(async () => { await api.copy(job.remote); return '已复制视频编号' })}>复制视频编号</button>}</div>}
-    {running(job) && <div className="ai-working"><RefreshCw className="spinning" size={22}/>
+    {running(job) && !streaming && <div className="ai-working"><RefreshCw className="spinning" size={22}/>
       <strong>{job.state === 'uploading' ? '正在中转素材，尚未提交生成' : job.state === 'sending' ? '正在等待服务响应' : '正在查询原任务'}</strong>
       {job.progress != null && <span><progress max="100" value={job.progress}/>　{job.progress}%</span>}
       <p className="hint">关闭窗口后仍会在后台处理。可在「生成记录」查看进度。{job.remote ? '退出应用后需手动恢复查询。' : '收到结果或任务编号前请保持应用运行。'}</p>
     </div>}
+    {streaming && <div className="ai-stream-note"><RefreshCw className="spinning" size={15}/>正在逐段接收回复… 已收下 {text?.length || 0} 字</div>}
     <Notice error={job.error}/>
     {text && <>
-      <div className="ai-answer">{text}</div>
+      <div className={'ai-answer' + (streaming ? ' streaming' : '')} ref={answer}>{text}</div>
       <div className="ai-actions">
-        <button className="btn small" disabled={busy} onClick={() => action(async () => { await api.copy(text); return '已复制文本' })}><Copy size={15}/>复制文本</button>
-        <button className="btn small" disabled={busy || saved} title="另存一条文本提示词，将遵循当前同步设置" onClick={archive}><Save size={15}/>{saved ? '已存入提示词库' : '存入提示词库'}</button>
-        <button className="btn small" disabled={busy} onClick={converse}><MessageSquare size={15}/>继续对话</button>
-        <button className="btn small" disabled={busy} onClick={() => usePrompt('text', '')}><Plus size={15}/>新对话</button>
-        <button className="btn small" onClick={() => usePrompt('image', text)}>用作生图词<ArrowRight size={15}/></button>
-        <button className="btn small" onClick={() => usePrompt('video', text)}>用作视频词<ArrowRight size={15}/></button>
+        <button className="btn small" disabled={busy || streaming} onClick={() => action(async () => { await api.copy(text); return '已复制文本' })}><Copy size={15}/>复制文本</button>
+        <button className="btn small" disabled={busy || saved || streaming} title="另存一条文本提示词，将遵循当前同步设置" onClick={archive}><Save size={15}/>{saved ? '已存入提示词库' : '存入提示词库'}</button>
+        <button className="btn small" disabled={busy || streaming} onClick={converse}><MessageSquare size={15}/>继续对话</button>
+        <button className="btn small" disabled={busy || streaming} onClick={() => usePrompt('text', '')}><Plus size={15}/>新对话</button>
+        <button className="btn small" disabled={streaming} onClick={() => usePrompt('image', text)}>用作生图词<ArrowRight size={15}/></button>
+        <button className="btn small" disabled={streaming} onClick={() => usePrompt('video', text)}>用作视频词<ArrowRight size={15}/></button>
       </div>
     </>}
     {url && (kind === 'image' ? <img src={url} className="ai-view" alt="生成图片预览" onError={() => setDecode('无法预览该图片。')}/> :
@@ -220,7 +231,7 @@ function Result({ job, file, usePrompt, apply, action, archive, saved, busy, stu
       onChoose={frame => extract === 'vision' ? understand(null, frame) : apply('next', frame)}/>}
     <details className="ai-receipt" open={!running(job) && job.state !== 'done'}>
       <summary>查看提交内容和参数</summary>
-      <p>{job.base}{endpoint(job, request.first)}</p>
+      <p>{job.base}{endpoint(job, request.first, request.stream === true)}</p>
       <p>{job.source}　{params(request)}</p>
       {request.attachments?.length > 0 && <p>理解图片：{request.attachments.map(item => item.name).join('、')}（图片内容不保存在生成记录中）</p>}
       <div className="ai-original">{asText(request)}</div>
@@ -397,7 +408,7 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
       }))) : []
       const payload = draft ? await flashSubmission(draft.input, confirmation?.revision) : {
         prompt: form.prompt, messages, size: form.size, seconds: form.seconds, ratio: form.ratio,
-        ...(form.kind === 'text' ? { attachments, temperature: form.temperature, maxTokens: form.maxTokens } : {}),
+        ...(form.kind === 'text' ? { attachments, temperature: form.temperature, maxTokens: form.maxTokens, stream: form.stream === true } : {}),
         first: first ? new Uint8Array(await frames.first.arrayBuffer()) : null,
         last: last ? new Uint8Array(await frames.last.arrayBuffer()) : null,
       }
@@ -419,6 +430,7 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
       seconds: request.seconds || '',
       ratio: request.ratio, flashMode: request.mode, seed: request.seed, reloaded: true,
       temperature: request.temperature ?? '', maxTokens: request.maxTokens ?? '', missingAttachments: request.attachments || [],
+      stream: request.stream === true,
       needsFrames: request.first || request.last || !!request.imageCount || !!request.audioCount } : next)
     view('compose')
   }
@@ -430,6 +442,7 @@ export function Generation({ seed = {}, notify, close, applyFrame, studio = fals
     change({ ...init({ kind: 'text', title: job.title, source: job.source }),
       messages: [...messages, { role: 'assistant', content: job.text }, { role: 'user', content: '' }], conversation: true,
       temperature: job.request.temperature ?? '', maxTokens: job.request.maxTokens ?? '', attachments,
+      stream: job.request.stream === true,
       missingAttachments: attachments.length ? [] : job.request.attachments || [],
     })
     view('compose')

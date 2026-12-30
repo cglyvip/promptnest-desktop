@@ -77,6 +77,8 @@
 .ai-working p { text-align: center; }
 .ai-id { overflow-wrap: anywhere; font-size: 12px; color: #61625d; user-select: text; }
 .ai-answer, .ai-original { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.9; padding: 16px; background: #f8f7f5; border-radius: 11px; max-height: 39vh; overflow: auto; }
+.ai-answer.streaming { border: 1px solid #d9c9f5; background: #fbf9ff; }
+.ai-stream-note { display: flex; align-items: center; gap: 8px; color: #6345a0; font-size: 13px; }
 .ai-view { display: block; width: 100%; object-fit: contain; max-height: 44vh; background: #222320; border-radius: 12px; }
 .ai-actions { gap: 8px; flex-wrap: wrap; }
 .ai-receipt { border-top: 1px solid var(--line); color: #60615c; font-size: 13px; line-height: 1.8; padding-top: 11px; overflow-wrap: anywhere; }
