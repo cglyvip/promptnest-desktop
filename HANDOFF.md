@@ -38,4 +38,5 @@
 - `sortAssets` 按名称使用 `localeCompare(right.name,'zh-CN')`，中文名排序以实际 locale 结果为准（测试里丙-方、甲-竖、乙-宽）；同日期/同大小按 id 升序稳定。
 - 前端 `minSimilarity` 用 `''` 表示未填；Number('abc') 是 NaN 时请求不带该字段（`Number.isFinite` 判断），不会报错。
 - PowerShell 写中文文档用 `[IO.File]::WriteAllText(..., UTF8Encoding($false))` 且 `ReadAllLines` 读行，注意 bash 壳传错会 exit 255。`package:win` 需把 `E:\AI-code\DevEco Studio\tools\node` 加入 PATH，`npm.cmd` 不在默认 PATH。
+- 0.13.0 功能与本文档提交 `4022023`（已推送至 origin/main，`4022023c950f43b77b7072c4dad0a689b84e82ed`）。
 - 单元测试基线：0.13.0 为 167（0.12.0 的 164 + 3）。`tests/assets-desktop.mjs` 的样例由 ffmpeg 生成；新增的 wideSample 为 480×240 横向。
