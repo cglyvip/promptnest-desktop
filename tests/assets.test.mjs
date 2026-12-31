@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import {
   assets, decodeAssetPack, encodeAssetPack, signatureDistance, similarAssets, sortAssets, validSignature,
@@ -144,6 +145,116 @@ test('bulk asset tag changes validate every id before writing and roll back as a
   assert.deepEqual(store.applyTags([first.id], { remove: ['旧'], add: ['新'] }), { updated: 1 })
   assert.deepEqual(store.detail(first.id).tags, ['新'], 'add and remove in one atomic change are applied together')
   assert.throws(() => store.applyTags([first.id], { add: undefined }), /至少/)
+})
+
+function taggedAsset(store, name, tags) {
+  return store.add({ name, tags, width: 256, height: 256, signature, thumb: png,
+    original: Buffer.concat([png, Buffer.from(name)]), source: { type: 'generation', id: 'local' },
+    prompt: { promptId: 'local', title: '暖色', body: '暖色背景' } }).asset
+}
+
+test('library rename previews without writing and preserves positions, media and migrated metadata', async t => {
+  const { store, reopen, fresh } = await setup(t)
+  const names = Array.from({ length: 23 }, (_, i) => '标签' + i)
+  const first = taggedAsset(store, 'a.png', ['暖色', ...names])
+  const second = taggedAsset(store, 'b.png', ['a', '暖色', 'b'])
+  const untouched = taggedAsset(store, 'c.png', ['暖色调'])
+  const change = { action: 'rename', from: '暖色', to: '  温暖  ' }
+  const before = store.list()
+  const plan = store.previewTagChange(change)
+  assert.equal(plan.to, '温暖')
+  assert.equal(plan.affected, 2)
+  assert.equal(plan.finalCount, 2)
+  assert.deepEqual(plan.examples.sort(), ['a.png', 'b.png'])
+  assert.deepEqual(store.list(), before)
+  assert.deepEqual(store.applyTagChange(change, plan.revision), { updated: 2 })
+  const db = reopen()
+  const after = db.detail(first.id)
+  assert.deepEqual(after, { ...first, updatedAt: after.updatedAt, tags: ['温暖', ...names] })
+  assert.deepEqual(db.detail(second.id).tags, ['a', '温暖', 'b'])
+  assert.equal(after.updatedAt, db.detail(second.id).updatedAt)
+  assert.deepEqual(db.detail(untouched.id), untouched)
+  assert.deepEqual(db.list({ tag: '暖色' }), [])
+  assert.equal(db.list({ similarTo: first.id, tag: '温暖' })[0].similarity, 100)
+  const target = fresh()
+  assert.equal(target.importPack(db.exportPack()).assets, 3)
+  assert.deepEqual(target.detail(first.id), after)
+  assert.ok(Buffer.from(target.asset(first.id, 'original').bytes).equals(Buffer.concat([png, Buffer.from('a.png')])))
+  assert.ok(Buffer.from(target.asset(first.id, 'thumb').bytes).equals(png))
+})
+
+test('library merge counts distinct assets and removal only deletes the exact tag', async t => {
+  const { store } = await setup(t)
+  const overlap = taggedAsset(store, 'both', ['旧', '保留', '新'])
+  const source = taggedAsset(store, 'source', ['旧'])
+  const target = taggedAsset(store, 'target', ['新'])
+  const merge = { action: 'merge', from: '旧', to: '新' }
+  const plan = store.previewTagChange(merge)
+  assert.deepEqual([plan.affected, plan.overlap, plan.finalCount], [2, 1, 3])
+  assert.deepEqual(store.applyTagChange(merge, plan.revision), { updated: 2 })
+  assert.deepEqual(store.detail(overlap.id).tags, ['保留', '新'])
+  assert.deepEqual(store.detail(source.id).tags, ['新'])
+  assert.deepEqual(store.detail(target.id), target)
+  assert.deepEqual(store.tagCounts(), [{ name: '新', count: 3 }, { name: '保留', count: 1 }])
+  const remove = { action: 'remove', from: '新' }
+  const preview = store.previewTagChange(remove)
+  assert.equal(preview.finalCount, 0)
+  assert.deepEqual(store.applyTagChange(remove, preview.revision), { updated: 3 })
+  assert.equal(store.list().length, 3)
+  assert.deepEqual(store.detail(overlap.id).tags, ['保留'])
+  assert.deepEqual(store.detail(source.id).tags, [])
+  assert.deepEqual(store.tagCounts(), [{ name: '保留', count: 1 }])
+})
+
+test('tag management requires a single valid name and explicit merge or removal', async t => {
+  const { store } = await setup(t)
+  const row = taggedAsset(store, 'source', ['旧', '新'])
+  const rename = { action: 'rename', from: '旧', to: '重命名' }
+  for (const to of [null, 42, ' ', '新', ' 旧 ', 'ab\ncd', 'a'.repeat(49), 'a、b', 'a，', 'a;b', ',a', 'a；b']) {
+    assert.throws(() => store.previewTagChange({ ...rename, to }), /标签|分隔符/)
+  }
+  for (const bad of [null, {}, { action: 'remove' }, { action: 'remove', from: '不存在' },
+    { action: 'merge', from: '旧', to: '不存在' }, { ...rename, action: 'other' }]) {
+    assert.throws(() => store.previewTagChange(bad), /标签/)
+  }
+  assert.throws(() => store.applyTagChange(rename), /重新核对/)
+  assert.throws(() => store.applyTagChange({ action: 'remove', from: '旧' }, store.previewTagChange(rename).revision), /重新核对/)
+  assert.deepEqual(store.detail(row.id), row)
+})
+
+test('changed tag memberships invalidate confirmation even at identical counts', async t => {
+  const { store } = await setup(t)
+  const a = taggedAsset(store, 'a', ['旧'])
+  const b = taggedAsset(store, 'b', ['新'])
+  const change = { action: 'merge', from: '旧', to: '新' }
+  const { revision } = store.previewTagChange(change)
+  store.update(a.id, { tags: ['新'] })
+  store.update(b.id, { tags: ['旧'] })
+  assert.throws(() => store.applyTagChange(change, revision), /重新核对/)
+  assert.deepEqual(store.detail(b.id).tags, ['旧'])
+  const current = store.previewTagChange(change)
+  store.applyTags([b.id], { add: ['其他'] })
+  assert.equal(store.applyTagChange(change, current.revision).updated, 1)
+  assert.deepEqual(store.detail(b.id).tags, ['新', '其他'])
+})
+
+test('a mid-write error rolls back all tag updates and releases the transaction', async t => {
+  const { store, file } = await setup(t)
+  for (let i = 0; i < 5; i++) taggedAsset(store, String(i), ['旧'])
+  const change = { action: 'rename', from: '旧', to: '新' }
+  const plan = store.previewTagChange(change)
+  assert.equal(plan.examples.length, 3)
+  const before = store.list()
+  const direct = new DatabaseSync(file)
+  try {
+    direct.exec(`CREATE TRIGGER stop_second BEFORE UPDATE OF tags ON assets
+      WHEN EXISTS (SELECT 1 FROM assets WHERE tags = '["新"]')
+      BEGIN SELECT RAISE(ABORT, 'stop second update'); END`)
+    assert.throws(() => store.applyTagChange(change, plan.revision), /stop second update/)
+    assert.deepEqual(store.list(), before)
+    direct.exec('DROP TRIGGER stop_second')
+  } finally { direct.close() }
+  assert.equal(store.applyTagChange(change, plan.revision).updated, 5)
 })
 
 test('local similar search excludes the selected asset, honours limits and combines other filters', async t => {

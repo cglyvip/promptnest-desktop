@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { crc32 } from 'node:zlib'
 import { kinds, providers, defaults } from '../src/providers.mjs'
-import { editAssetTags, normalizeAssetTags } from '../src/asset-tags.mjs'
+import { editAssetTags, newAssetTagName, normalizeAssetTags } from '../src/asset-tags.mjs'
 import { publicConnection } from './inference.mjs'
 
 export const ASSET_PACK_FORMAT = 'promptnest-assets'
@@ -375,33 +375,83 @@ export function assets(filename, options = {}) {
     const add = normalizeAssetTags(change.add ?? [])
     const remove = normalizeAssetTags(change.remove ?? [])
     if (!add.length && !remove.length) throw new Error('请至少填写一个标签。')
-    const unique = [...new Set(ids)]
-    const updates = []
-    for (const id of unique) {
-      checkId(id)
-      const row = db.prepare('SELECT id,tags FROM assets WHERE id=?').get(id)
-      if (!row) throw new Error('本机找不到该素材。')
-      const current = row.tags ? JSON.parse(row.tags) : []
-      const next = editAssetTags(current, { add, remove })
-      if (JSON.stringify(current) !== JSON.stringify(next)) updates.push([id, next])
-    }
-    if (!updates.length) return { updated: 0 }
-    const saveTags = db.prepare('UPDATE assets SET updated_at=?, tags=? WHERE id=?')
+    const lookup = db.prepare('SELECT tags FROM assets WHERE id=?')
+    return writeTags(() => {
+      const updates = []
+      for (const id of new Set(ids)) {
+        checkId(id)
+        const row = lookup.get(id)
+        if (!row) throw new Error('本机找不到该素材。')
+        const current = row.tags ? JSON.parse(row.tags) : []
+        const next = editAssetTags(current, { add, remove })
+        if (JSON.stringify(current) !== JSON.stringify(next)) updates.push([id, next])
+      }
+      return updates
+    })
+  }
+  function writeTags(prepare) {
     db.exec('BEGIN IMMEDIATE')
     try {
+      const updates = prepare()
+      const saveTags = db.prepare('UPDATE assets SET updated_at=?, tags=? WHERE id=?')
       const at = new Date().toISOString()
       for (const [id, next] of updates) saveTags.run(at, JSON.stringify(next), id)
       db.exec('COMMIT')
+      return { updated: updates.length }
     } catch (error) {
       try { db.exec('ROLLBACK') } catch {}
       throw error
     }
-    return { updated: updates.length }
+  }
+  function planTagChange(change) {
+    if (!record(change) || !['rename', 'merge', 'remove'].includes(change.action)) throw new Error('标签操作格式无效。')
+    const { action, from } = change
+    if (!text(from, 48, true)) throw new Error('请选择要管理的标签。')
+    const to = action === 'remove' ? null : action === 'rename' ? newAssetTagName(change.to) : change.to
+    if (action === 'merge' && !text(to, 48, true)) throw new Error('请选择要合并到的标签。')
+    if (to === from) throw new Error('请选择不同的标签名。')
+
+    const updates = []
+    const examples = []
+    let targetCount = 0, overlap = 0
+    // Bind confirmation to the actual source and destination memberships,
+    // even if another edit swaps two assets without changing either count.
+    const digest = createHash('sha256').update(JSON.stringify([action, from, to]))
+    for (const row of db.prepare('SELECT id,name,tags FROM assets WHERE tags IS NOT NULL ORDER BY id').iterate()) {
+      const tags = JSON.parse(row.tags)
+      const source = tags.includes(from)
+      const target = to !== null && tags.includes(to)
+      if (!source && !target) continue
+      digest.update(JSON.stringify([row.id, row.name, source, target]))
+      if (target) targetCount++
+      if (!source) continue
+      if (target) overlap++
+      if (examples.length < 3) examples.push(row.name)
+      // Keep the existing destination in place, or replace the source in place.
+      const next = !to || target ? tags.filter(tag => tag !== from) : tags.map(tag => tag === from ? to : tag)
+      updates.push([row.id, [...new Set(next)]])
+    }
+    if (!updates.length) throw new Error('原标签已不存在，请重新选择。')
+    if (action === 'rename' && targetCount) throw new Error('新标签名已存在，请改用「合并」。')
+    if (action === 'merge' && !targetCount) throw new Error('目标标签已不存在，请重新选择。')
+    const preview = { action, from, to, affected: updates.length, examples, overlap,
+      finalCount: to === null ? 0 : targetCount + updates.length - overlap, revision: digest.digest('hex') }
+    return { preview, updates }
+  }
+  function previewTagChange(change) {
+    return planTagChange(change).preview
+  }
+  function applyTagChange(change, revision) {
+    return writeTags(() => {
+      const { preview, updates } = planTagChange(change)
+      if (revision !== preview.revision) throw new Error('标签涉及的素材已变化，请重新核对。')
+      return updates
+    })
   }
   function tagCounts() {
     const counts = new Map()
     for (const row of db.prepare('SELECT tags FROM assets').all()) {
-      for (const tag of row.tags ? JSON.parse(row.tags) : []) counts.set(tag, (counts.get(tag) ?? 0) + 1)
+      for (const tag of new Set(row.tags ? JSON.parse(row.tags) : [])) counts.set(tag, (counts.get(tag) ?? 0) + 1)
     }
     return [...counts].map(([name, count]) => ({ name, count }))
       .sort((left, right) => right.count - left.count || left.name.localeCompare(right.name, 'zh-CN'))
@@ -502,5 +552,6 @@ export function assets(filename, options = {}) {
     }
     return imported
   }
-  return { list, detail, add, update: updateMetadata, applyTags, tagCounts, remove, asset, exportPack, importPack, presetList, close: () => db.close() }
+  return { list, detail, add, update: updateMetadata, applyTags, tagCounts, previewTagChange, applyTagChange,
+    remove, asset, exportPack, importPack, presetList, close: () => db.close() }
 }

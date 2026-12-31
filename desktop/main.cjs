@@ -166,7 +166,7 @@ async function launch() {
   function localAssets() {
     return assets ??= openAssets(path.join(app.getPath('userData'), 'assets.sqlite'))
   }
-  for (const action of ['list', 'detail', 'add', 'update', 'applyTags', 'tagCounts', 'remove', 'asset', 'presetList']) {
+  for (const action of ['list', 'detail', 'add', 'update', 'applyTags', 'tagCounts', 'previewTagChange', 'applyTagChange', 'remove', 'asset', 'presetList']) {
     handle('assets:' + action, (...args) => localAssets()[action](...args))
   }
   handle('assets:export', async () => {

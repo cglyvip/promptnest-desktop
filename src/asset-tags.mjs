@@ -25,6 +25,13 @@ export function parseAssetTagText(value) {
   return normalizeAssetTags(value.split(separators))
 }
 
+export function newAssetTagName(value) {
+  const [name] = normalizeAssetTags([value])
+  if (!name) throw new Error('请填写新标签名。')
+  if (separators.test(name)) throw new Error('一次只能填写一个标签名，请去掉分隔符。')
+  return name
+}
+
 export function editAssetTags(current, change) {
   const remove = new Set(normalizeAssetTags(change?.remove ?? []))
   const add = normalizeAssetTags(change?.add ?? [])

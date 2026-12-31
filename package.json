@@ -1,7 +1,7 @@
 {
   "name": "promptnest-desktop",
   "productName": "PromptNest",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "AI 提示词工作台",
   "author": "PromptNest",
   "private": true,

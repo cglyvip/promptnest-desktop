@@ -68,6 +68,96 @@ function TagEditor({ asset, close, save, busy }) {
   </Modal>
 }
 
+const tagActions = { rename: '重命名', merge: '合并', remove: '移除' }
+
+function TagManager({ tags, initialTag, close, applied, reload }) {
+  const [from, setFrom] = useState(initialTag)
+  const [action, setAction] = useState('rename')
+  const [name, setName] = useState('')
+  const [target, setTarget] = useState('')
+  const [preview, setPreview] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const source = tags.some(tag => tag.name === from) ? from : ''
+  const destinations = tags.filter(tag => tag.name !== source)
+  const destination = destinations.some(tag => tag.name === target) ? target : ''
+  const dismiss = () => { if (!busy) close() }
+
+  async function review() {
+    if (busy) return
+    setBusy(true); setError('')
+    try {
+      setPreview(await api.assets.previewTagChange({ action, from: source, to: action === 'rename' ? name : destination }))
+    } catch (cause) {
+      setError(errorText(cause))
+      await reload()
+    } finally { setBusy(false) }
+  }
+
+  async function confirmChange() {
+    if (!preview || busy) return
+    setBusy(true)
+    const { action, from, to, revision } = preview
+    try {
+      const result = await api.assets.applyTagChange({ action, from, to }, revision)
+      applied(preview, result.updated)
+    } catch (cause) {
+      setPreview(null)
+      setError(errorText(cause))
+      await reload()
+    } finally { setBusy(false) }
+  }
+
+  return <Modal title="管理素材标签" onClose={dismiss} footer={<>
+    <button className="link" disabled={busy} onClick={dismiss}>取消</button>
+    {preview ? <div className="buttons">
+      <button className={'btn ' + (action === 'remove' ? 'danger' : 'primary')} disabled={busy}
+        onClick={confirmChange}>确认{tagActions[action]}</button>
+      <button className="btn" disabled={busy} onClick={() => setPreview(null)}>返回修改</button>
+    </div> : <div className="buttons">
+      <button className="btn primary" disabled={busy || !source || (action === 'merge' && !destination)}
+        onClick={review}>核对影响</button>
+    </div>}
+  </>}>
+    <p className="hint">操作范围是本机整个素材库，包括当前筛选之外的素材。只修改标签，保留素材文件和提示词。</p>
+    {preview ? <section className="asset-tag-review" aria-label="影响范围" aria-live="polite">
+      <h3>{action === 'remove' ? '从全库移除「' + preview.from + '」' :
+        '将「' + preview.from + '」' + (action === 'merge' ? '合并到' : '重命名为') + '「' + preview.to + '」'}</h3>
+      <p>将修改 <strong>{preview.affected}</strong> 项素材{action === 'merge' && <>，其中 {preview.overlap} 项已含目标标签，合并后共 {preview.finalCount} 项使用该标签</>}。</p>
+      <div className="asset-tag-examples"><span>{preview.affected > preview.examples.length ? '部分受影响的素材' : '受影响的素材'}</span>
+        {preview.examples.map((item, index) => <strong key={index} title={item}>{item}</strong>)}
+      </div>
+      {action !== 'rename' && <p className="warn">确认后无法一键撤销，请核对标签和数量。</p>}
+    </section> : <>
+      <label className="field">原标签
+        <select aria-label="原标签" data-focus disabled={busy} value={source}
+          onChange={event => { setFrom(event.target.value); setTarget(''); setError('') }}>
+          <option value="">选择要管理的标签</option>
+          {tags.map(tag => <option key={tag.name} value={tag.name}>{tag.name} · {tag.count} 项</option>)}
+        </select>
+      </label>
+      <div className="segmented asset-tag-actions" role="group" aria-label="标签操作">
+        {Object.entries(tagActions).map(([key, label]) => <button key={key} className={action === key ? 'active' : ''}
+          disabled={busy || (key === 'merge' && tags.length < 2)} aria-pressed={action === key}
+          onClick={() => { setAction(key); setError('') }}>{label}</button>)}
+      </div>
+      {action === 'rename' && <label className="field">新标签名
+        <input aria-label="新标签名" value={name} disabled={busy} autoComplete="off" placeholder="输入一个新名称，最多 48 个字符"
+          onChange={event => { setName(event.target.value); setError('') }}/>
+      </label>}
+      {action === 'merge' && <label className="field">合并到
+        <select aria-label="合并到" disabled={busy || !source} value={destination}
+          onChange={event => { setTarget(event.target.value); setError('') }}>
+          <option value="">选择已有标签</option>
+          {destinations.map(tag => <option key={tag.name} value={tag.name}>{tag.name} · {tag.count} 项</option>)}
+        </select>
+      </label>}
+      {action === 'remove' && <p className="note warn">将从所有使用该标签的素材中移除它，其他标签不变。</p>}
+      <Notice error={error}/>
+    </>}
+  </Modal>
+}
+
 export function Assets({ notify, back }) {
   const [rows, setRows] = useState([])
   const [query, setQuery] = useState('')
@@ -85,6 +175,7 @@ export function Assets({ notify, back }) {
   const [bulkText, setBulkText] = useState('')
   const [preview, setPreview] = useState(null)
   const [tagEditor, setTagEditor] = useState(null)
+  const [managingTags, setManagingTags] = useState(false)
   const [querySignature, setQuerySignature] = useState(null)
   const [similarTo, setSimilarTo] = useState(null)
   const input = useRef(null)
@@ -97,6 +188,7 @@ export function Assets({ notify, back }) {
       const counts = await api.assets.tagCounts()
       setAllTags(counts)
       setTag(current => current && !counts.some(item => item.name === current) ? '' : current)
+      setAlsoTag(current => current && !counts.some(item => item.name === current) ? '' : current)
     } catch (cause) { setError(errorText(cause)) }
   }
 
@@ -229,6 +321,19 @@ export function Assets({ notify, back }) {
     finally { setBusy(false) }
   }
 
+  function tagChangeApplied({ action, from, to }, updated) {
+    const nextTag = tag === from ? to || '' : tag
+    const second = alsoTag === from ? to || '' : alsoTag
+    const nextAlsoTag = second === nextTag ? '' : second
+    setTag(nextTag)
+    setAlsoTag(nextAlsoTag)
+    setManagingTags(false)
+    setError('')
+    loadTagCounts()
+    refresh({ q: query, kind, tag: nextTag, tags: nextAlsoTag ? [nextAlsoTag] : [], orientation, sort })
+    notify('已' + tagActions[action] + '标签，更新了 ' + updated + ' 项素材')
+  }
+
   async function transfer(action) {
     if (busy) return
     setBusy(true); setError('')
@@ -254,8 +359,10 @@ export function Assets({ notify, back }) {
   const similar = Boolean(querySignature || similarTo)
   return <main className="assets-page">
     <header className="studio-header assets-header">
-      <div className="inline"><IconButton label="返回资料库" onClick={back}><ArrowLeft size={18}/></IconButton><h2>{title}</h2></div>
+      <div className="inline"><IconButton label="返回资料库" onClick={back}><ArrowLeft size={18}/></IconButton><h2 title={title}>{title}</h2></div>
       <div className="buttons assets-transfer">
+        <button className="btn small" disabled={busy || !allTags.length} title={allTags.length ? '管理全库标签' : '先为素材添加标签'}
+          onClick={() => setManagingTags(true)}><Tag size={15}/>管理标签</button>
         <button className="btn small" disabled={busy} onClick={() => transfer('import')}><PackageOpen size={15}/>导入迁移包</button>
         <button className="btn small" disabled={busy} onClick={() => transfer('export')}><Download size={15}/>导出迁移包</button>
         <button className="btn primary small" disabled={busy} onClick={() => input.current.click()}><ImagePlus size={15}/>添加素材</button>
@@ -356,5 +463,7 @@ export function Assets({ notify, back }) {
       onChange={event => { findSimilar(event.target.files[0]); event.target.value = '' }}/>
     {preview && <Preview asset={preview} close={() => setPreview(null)}/>}
     {tagEditor && <TagEditor asset={tagEditor} busy={busy} close={() => setTagEditor(null)} save={saveTags}/>}
+    {managingTags && <TagManager tags={allTags} initialTag={tag || alsoTag || (allTags.length === 1 ? allTags[0].name : '')}
+      close={() => setManagingTags(false)} applied={tagChangeApplied} reload={loadTagCounts}/>}
   </main>
 }
