@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { launch, sandbox } from './launch.mjs'
 
 const tcp = process.argv.includes('--tcp')
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 if (!tcp && process.env.PROMPTNEST_PACKAGE) throw new Error('Named pipe fixtures require a development build. Use --tcp for packaged TCP tests.')
 const box = await sandbox()
 const pipe = '\\\\.\\pipe\\promptnest-' + randomUUID()
@@ -28,7 +30,9 @@ async function connect(page) {
 }
 
 try {
-  execFileSync('tar.exe', ['-xf', resolve('release/PromptNest-SyncServer-0.1.0.zip'), '-C', box.path('.')], { windowsHide: true })
+  const archive = resolve(root, 'release/PromptNest-SyncServer-0.1.0.zip')
+  if (!existsSync(archive)) throw new Error('缺少同步服务发行包，请先运行 npm run package:server。')
+  execFileSync('tar.exe', ['-xf', archive, '-C', box.path('.')], { windowsHide: true })
   const { createSyncServer } = await import(pathToFileURL(box.path('server/service.mjs')))
   service = createSyncServer({ filename: box.path('service.sqlite'), secret })
   if (tcp) service.listen(0, '127.0.0.1')
@@ -39,7 +43,7 @@ try {
   const a = first.page
   await button(a, '影像工作台').click()
   await button(a, '进入图生视频').click()
-  await field(a, '首帧图片').setInputFiles(resolve('src/mark.png'))
+  await field(a, '首帧图片').setInputFiles(resolve(root, 'src/mark.png'))
   await a.getByAltText('首帧', { exact: true }).waitFor()
   await a.locator('.budget summary').click()
   await field(a, '每段视频用量').fill('51749')

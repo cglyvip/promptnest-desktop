@@ -306,12 +306,13 @@ npm run sync
 | `npm run test:webdav` | 开发版使用两个隔离桌面实例和通过 Windows 命名管道传输 HTTP 的 WebDAV 测试服务。打包版验证设置、输入检查和窗口布局 |
 | `npm run test:webdav -- --tcp` | 直接启动开发版或打包版，通过临时 127.0.0.1 端口连接 WebDAV 测试服务。需要本机允许回环 TCP，跳过系统保存对话框和 JSON 导出 |
 | `npm run test:webdav -- --tls` | 开发版或发行包使用原生 fetch 和临时证书，经命名管道验证 HTTPS 读写、响应中断、离线新增与重启补传、双向精修、冲突、回收站、备份及本机数据隔离。需要 OpenSSL，证书仅在测试进程内受信任 |
-| `npm run test:upgrade` | 用已有的 0.2.0、0.4.2 和 0.5.0 免安装包创建隔离资料库，验证升级、草稿和待同步记录保留、模型配置隔离以及 0.1.0 同步服务压缩包 |
+| `npm run test:upgrade` | 用本机已有的历史免安装包创建隔离资料库，验证升级、草稿和待同步记录保留、模型配置隔离以及 0.1.0 同步服务压缩包。缺少某个历史包时明确跳过对应批次 |
 | `npm run test:service` | 用开发版测试夹具经 Windows 命名管道向 0.1.0 服务发送 HTTP 请求，核对两端修改与重启后的连接 |
 | `npm run test:service -- --tcp` | 使用 127.0.0.1 临时端口实测本机 TCP 传输，要求允许本机回环连接，可测试打包版 |
 | `npm run test:scale` | 用一万条记录验证启动与中文搜索 |
 | `npm run test:layout` | 验证两个窗口尺寸并保存截图 |
 | `npm run package:win` | 构建 Windows x64 安装版和免安装版 |
+| `npm run package:server` | 生成不含凭据的 `release/PromptNest-SyncServer-0.1.0.zip` 自托管同步服务包 |
 | `npm run test:release` | 解压安装包和免安装包，逐文件对照运行版，核对应用归档与源码 |
 | `./tests/portable.ps1` | 在临时目录中验证免安装版启动、关闭和 SQLite 完整性 |
 

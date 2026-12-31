@@ -33,7 +33,8 @@
     "test:release": "node tests/release.mjs",
     "test:scale": "node tests/scale.mjs",
     "test:layout": "node tests/layout.mjs",
-    "package:win": "node node_modules/electron/install.js && npm run build && electron-builder --win nsis portable --x64 --publish never"
+    "package:server": "node scripts/package-server.mjs",
+    "package:win": "node node_modules/electron/install.js && npm run build && electron-builder --win nsis portable --x64 --publish never && npm run package:server"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^6.0.1",
